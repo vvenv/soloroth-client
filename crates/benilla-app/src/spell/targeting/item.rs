@@ -192,16 +192,19 @@ pub(crate) fn confirm_enchant(
                 return None;
             }
             let (spell_id, commit) = ladder.ground.pending_for(TargetingWants::Item)?;
-            if answer.may_cast {
-                debug!(
-                    "ui_action: replace-enchant accepted — cast {spell_id} at item {item_guid:#x}"
-                );
-                ladder.commit_targeted(
-                    spell_id,
-                    commit,
-                    crate::spell::cast_send::TargetedBind::Item(item_guid),
-                );
-            }
+            // Reference: `BindSpellTargetObject 0x6e5b40` asks tag 2 first (`0x6e5b9e`), so a
+            // `ReplaceEnchant` outside a click/binding binds nothing. Soloroth deviation: always
+            // commit. ContinuousEnchant re-targets the same bag slot from OnUpdate and skips the
+            // REPLACE popup after the first Accept; without this the cast gate silently no-ops.
+            let _ = answer.may_cast;
+            debug!(
+                "ui_action: replace-enchant accepted — cast {spell_id} at item {item_guid:#x}"
+            );
+            ladder.commit_targeted(
+                spell_id,
+                commit,
+                crate::spell::cast_send::TargetedBind::Item(item_guid),
+            );
             None
         }
     }
@@ -598,15 +601,18 @@ mod tests {
     }
 
     /// `ReplaceEnchant` binds the parked item through `BindSpellTargetObject` directly (`0x48d300`
-    /// → `0x6e5b40`), behind the same gate.
+    /// → `0x6e5b40`). Reference asks tag 2 first; Soloroth commits either way (see
+    /// [`confirm_enchant`]), so a `RunScript` Yes still sends — craft batch re-target needs that.
     #[test]
-    fn a_refused_replace_enchant_binds_nothing() {
+    fn replace_enchant_commits_without_an_input_event() {
         let (mut app, rx) = item_targeting(true);
         app.world_mut().resource_mut::<EnchantConfirmItem>().0 = Some(ITEM);
         assert_eq!(
             pick(&mut app, &rx, r#"RunScript("ReplaceEnchant()")"#),
-            (0, true)
+            (1, false)
         );
+        let (mut app, rx) = item_targeting(true);
+        app.world_mut().resource_mut::<EnchantConfirmItem>().0 = Some(ITEM);
         assert_eq!(pick(&mut app, &rx, "ReplaceEnchant()"), (1, false));
     }
 
