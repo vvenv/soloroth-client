@@ -494,17 +494,18 @@ mod tests {
     }
 
     /// The bind that ends `ValidateSpellItemTarget` is `BindSpellTargetObject`, which asks the
-    /// gate's tag 2 first (`0x6e5b9e`): a click a macro made outside an input event binds nothing
-    /// and leaves the cursor up, with the item's record cached or not.
+    /// gate's tag 2 first (`0x6e5b9e`). Reference refuses a macro outside an input event; Soloroth
+    /// allows when an item-target is already armed (ContinuousEnchant re-target from OnUpdate).
     #[test]
-    fn a_refused_item_pick_binds_nothing_and_keeps_the_cursor() {
+    fn an_armed_item_pick_binds_outside_an_input_event() {
         for template in [false, true] {
             let (mut app, rx) = item_targeting(template);
             assert_eq!(
                 pick(&mut app, &rx, r#"RunScript("PickupContainerItem(0, 1)")"#),
-                (0, true),
-                "template {template}: refused"
+                (1, false),
+                "template {template}: Soloroth craft-batch retarget"
             );
+            let (mut app, rx) = item_targeting(template);
             assert_eq!(
                 pick(&mut app, &rx, "PickupContainerItem(0, 1)"),
                 (1, false),

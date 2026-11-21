@@ -1141,8 +1141,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let slot =
                 binding_abi::index_arg32(lua, slot, "Usage: PickupContainerItem(index, slot)")?;
             // An armed item-targeting spell binds the item through `BindSpellTargetObject`, behind
-            // the gate's tag 2.
-            let may_cast = protected::gate(lua, Tag::CAST);
+            // the gate's tag 2. Reference refuses without an input event. Soloroth: when an
+            // item-target is already armed, allow the bind so ContinuousEnchant can re-target
+            // the same bag slot from OnUpdate after each cast.
+            let may_cast = {
+                let gate_ok = protected::gate(lua, Tag::CAST);
+                if gate_ok {
+                    true
+                } else {
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    cursor::targeting_wants(lua, &model).item
+                }
+            };
             // An unresolved bag ends the verb before anything is read (`0x4f9bb6`), and so does
             // a vault slot with no banker open (`0x4f9bc6`-`0x4f9bf0`), a held item included.
             {

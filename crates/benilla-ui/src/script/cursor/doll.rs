@@ -19,8 +19,16 @@ use super::{
 /// reads the split count; a misfit goes back or auto-equips. Returns whether to repaint.
 pub(super) fn pickup_inventory_item(lua: &Lua, id: u32) -> mlua::Result<bool> {
     // An armed item-targeting spell binds the item through `BindSpellTargetObject`, behind the
-    // gate's tag 2.
-    let may_cast = protected::gate(lua, Tag::CAST);
+    // gate's tag 2. Reference refuses without an input event. Soloroth: when an item-target is
+    // already armed, allow so ContinuousEnchant can re-target a paper-doll slot from OnUpdate.
+    let may_cast = {
+        let gate_ok = protected::gate(lua, Tag::CAST);
+        if gate_ok {
+            true
+        } else {
+            verb(lua, |model| super::targeting_wants(lua, model).item)
+        }
+    };
     let vendor = crate::script::merchant::at_call(lua);
     let click = verb(lua, |model| doll_click(lua, model, id, may_cast, vendor));
     Ok(match click {

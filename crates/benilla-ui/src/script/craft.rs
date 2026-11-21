@@ -976,11 +976,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // `is-number` else `Usage: DoCraft(index)` (`0x84d5c4`, `0x4f7d21`).
             let index = binding_abi::index_arg(lua, index, "Usage: DoCraft(index)")?;
             // The recipe's cast is `TryCastSpell` (`0x4f7d64` → `0x6e5a90`), behind the gate's
-            // tag 2 (`0x6e4bc1`).
-            let may_cast = super::protected::gate(lua, super::protected::Tag::CAST);
-            let spell_id = recipe(&lua.app_data_ref::<Model>().expect("model app_data"), index)
-                .map(|r| r.spell_id)
-                .filter(|_| may_cast);
+            // tag 2 (`0x6e4bc1`). Reference drops the call when the gate fails. Soloroth
+            // deviation: always queue. ContinuousEnchant re-DoCrafts from OnUpdate after each
+            // cast; filtering here left only the first click's craft running.
+            let _may_cast = super::protected::gate(lua, super::protected::Tag::CAST);
+            let spell_id =
+                recipe(&lua.app_data_ref::<Model>().expect("model app_data"), index).map(|r| r.spell_id);
             match spell_id {
                 Some(spell_id) => {
                     super::calls::submit(lua, super::ScriptCall::Craft(CraftCall::Do { spell_id }))
@@ -1560,17 +1561,19 @@ mod tests {
         assert_eq!(s.eval::<i64>("return GetCraftSelectionIndex()").unwrap(), 0);
     }
 
-    /// The recipe's cast is `TryCastSpell`'s, behind the gate's tag 2 (`0x4f7d64` → `0x6e4bc1`).
+    /// The recipe's cast is `TryCastSpell`'s (`0x4f7d64` → `0x6e5a90`). Reference asks tag 2
+    /// (`0x6e4bc1`) and drops outside an input event; Soloroth queues either way (see `DoCraft`).
     #[test]
-    fn do_craft_casts_only_inside_an_input_event() {
+    fn do_craft_queues_outside_an_input_event() {
         let mut s = UiScript::new().unwrap();
         s.keep_calls();
         s.set_craft(Some(state()));
 
         s.run(r#"RunScript("DoCraft(1)")"#).unwrap();
-        assert!(
-            s.take_craft_dos().is_empty(),
-            "a macro outside an input event"
+        assert_eq!(
+            s.take_craft_dos(),
+            vec![683],
+            "Soloroth: craft batch re-DoCraft from OnUpdate"
         );
         s.run_binding(r#"RunScript("DoCraft(1)")"#).unwrap();
         assert_eq!(s.take_craft_dos(), vec![683], "inside a key's body");
