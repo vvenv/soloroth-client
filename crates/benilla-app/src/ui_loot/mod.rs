@@ -49,7 +49,9 @@ const BIND_CONFIRM_MIN_QUALITY: u32 = 2;
 const COIN_QUALITY: u32 = 0;
 /// The slots `OnItemPush` treats as the keyring (`0x491bc3`/`0x491bc8`, 0x51..=0x70): the
 /// descriptor's full 32 positions, wider than the 16 vmangos uses from `KEYRING_SLOT_START` 81.
-const PUSH_KEYRING_SLOTS: std::ops::RangeInclusive<u32> = 81..=112;
+/// Deviation: 97..=112 are backpack slots 17..=32, so only 81..=96 name the keyring. A push
+/// into the extra half must say bag 0, or the open backpack is not the window that hears it.
+const PUSH_KEYRING_SLOTS: std::ops::RangeInclusive<u32> = 81..=96;
 
 /// A push, on the lane at its packet or waiting on its item template. `OnItemPush 0x491a60` defers
 /// both of its outputs the same way: on a cache miss (`0x491a93`) it re-enters from the cache
@@ -3316,10 +3318,11 @@ mod tests {
         // An equipped bag: wire 19..22 give `bag + 1`, 20..23, the ids its buttons carry.
         assert_eq!(push_container(19, 0), 20);
         assert_eq!(push_container(22, 5), 23);
-        // `bag == 255` in the keyring window, 0x51..=0x70.
+        // `bag == 255` in the keyring window, 0x51..=0x60. 97..=112 are the extra backpack.
         assert_eq!(push_container(BAG_PLAYER_INVENTORY, 81), KEYRING_CONTAINER);
         assert_eq!(push_container(BAG_PLAYER_INVENTORY, 96), KEYRING_CONTAINER);
-        assert_eq!(push_container(BAG_PLAYER_INVENTORY, 112), KEYRING_CONTAINER);
+        assert_eq!(push_container(BAG_PLAYER_INVENTORY, 97), 0);
+        assert_eq!(push_container(BAG_PLAYER_INVENTORY, 112), 0);
         // Anywhere else is the backpack: its slots 23..38, and 80 and 113 just outside the keyring.
         assert_eq!(push_container(BAG_PLAYER_INVENTORY, 23), 0);
         assert_eq!(push_container(BAG_PLAYER_INVENTORY, 80), 0);
