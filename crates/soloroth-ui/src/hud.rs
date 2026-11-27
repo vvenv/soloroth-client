@@ -61,7 +61,8 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let bar_top = action_bar(frame, state, snap);
     paint_chat_box(frame, state, snap, bar_top);
     xp_cast(frame, snap, bar_top);
-    minimap_chrome(frame, snap);
+    mirror_timers(frame, snap);
+    minimap_chrome(frame, state, snap);
     let mm_left_y = track_buttons(frame, state, snap);
     dungeon_progress_chip(frame, state, snap, mm_left_y);
     paint_unit_menu(frame, state, snap);
@@ -91,37 +92,57 @@ pub fn bags_button_center(screen_w: f32, screen_h: f32) -> (f32, f32) {
 }
 
 /// Icons arcing from mid-screen into the bag button.
+///
+/// One snap = one acquisition; `lane` fans concurrent icons so a burst does not read as
+/// several copies of the same item on a single rail.
 fn paint_loot_fx(frame: &mut Frame, snap: &Snapshot) {
     if snap.loot_fx.is_empty() {
         return;
     }
     let (ex, ey) = bags_button_center(snap.screen_w, snap.screen_h);
-    let sx = snap.screen_w * 0.5;
-    let sy = snap.screen_h * 0.38;
+    let sx0 = snap.screen_w * 0.5;
+    let sy0 = snap.screen_h * 0.38;
     const Z_FX: u32 = 420;
+    const LANE_SPREAD: f32 = 42.0;
     for (i, fx) in snap.loot_fx.iter().enumerate() {
         let t = fx.t.clamp(0.0, 1.0);
-        // Ease-in toward the bag; slight upward arc.
+        // Ease-in toward the bag; slight upward arc; lane offset fades as it nears the bag.
         let ease = t * t;
+        let spread = (1.0 - ease) * LANE_SPREAD * f32::from(fx.lane);
         let arc = (1.0 - t) * t * 4.0 * (-40.0);
+        let sx = sx0 + spread;
+        let sy = sy0 + spread * 0.25;
         let x = sx + (ex - sx) * ease;
         let y = sy + (ey - sy) * ease + arc;
         let size = 36.0 * (1.0 - 0.55 * ease);
         let alpha = 1.0 - ease.powf(1.4);
         let r = Rect::new(x - size * 0.5, y - size * 0.5, size, size);
         let border = tokens::quality_border(fx.quality);
+        let z = Z_FX + (i as u32) * 3;
         frame.fill(
             r.outset(2.0),
-            Z_FX + i as u32,
+            z,
             [border[0], border[1], border[2], alpha],
         );
         frame.textured(
             r,
-            Z_FX + 1 + i as u32,
+            z + 1,
             [1.0, 1.0, 1.0, alpha],
             &tokens::icon(&fx.icon),
             Some(tokens::ICON_CROP),
         );
+        if fx.count > 1 && alpha > 0.2 {
+            let dig = format!("{}", fx.count);
+            let font = (11.0 * (1.0 - 0.35 * ease)).max(8.0);
+            frame.label_outlined(
+                Rect::new(r.x, r.bottom() - font - 1.0, r.w - 1.0, font + 1.0),
+                z + 2,
+                &dig,
+                font,
+                [1.0, 1.0, 1.0, alpha],
+                Align::Right,
+            );
+        }
     }
 }
 
@@ -351,7 +372,7 @@ fn target_overhead(frame: &mut Frame, snap: &Snapshot) {
         frame.textured(
             Rect::new(r.x, r.y, r.w * frac, r.h),
             z + 2,
-            tokens::HEALTH,
+            tokens::reaction_health(oh.reaction),
             tokens::BAR_TEX,
             None,
         );
@@ -1153,6 +1174,48 @@ fn paint_action_slot(
     });
 }
 
+/// Breath / fatigue / feign bars — stock MirrorTimer seat near the top centre.
+fn mirror_timers(frame: &mut Frame, snap: &Snapshot) {
+    if snap.mirror_timers.is_empty() {
+        return;
+    }
+    let bar_w = 220.0;
+    let bar_h = 16.0;
+    let gap = 4.0;
+    let cx = snap.screen_w * 0.5;
+    let mut y = snap.screen_h * 0.08;
+    let font = 12.0;
+    let pad = 4.0;
+    for timer in &snap.mirror_timers {
+        let bar_r = Rect::new(cx - bar_w * 0.5, y, bar_w, bar_h);
+        let tint = tokens::mirror_timer_color(timer.kind);
+        frame.bar(bar_r, Z_BARS + 20, timer.frac, tint);
+        frame.label_outlined(
+            Rect::new(bar_r.x + pad, bar_r.y, bar_r.w * 0.55 - pad, bar_r.h),
+            Z_BARS + 21,
+            timer.caption.clone(),
+            font,
+            tokens::TEXT,
+            Align::Left,
+        );
+        // Countdown in whole seconds (stock MirrorTimer is a depleting bar only).
+        frame.label_outlined(
+            Rect::new(
+                bar_r.x + bar_r.w * 0.45,
+                bar_r.y,
+                bar_r.w * 0.55 - pad,
+                bar_r.h,
+            ),
+            Z_BARS + 21,
+            format!("{:.0}", timer.remaining_s.max(0.0)),
+            font,
+            tokens::TEXT,
+            Align::Right,
+        );
+        y += bar_h + gap;
+    }
+}
+
 fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
     let xp_frac = if snap.xp_max > 0.0 {
         snap.xp / snap.xp_max
@@ -1240,8 +1303,10 @@ fn zone_coord_label(snap: &Snapshot) -> Option<String> {
     }
 }
 
-fn minimap_chrome(frame: &mut Frame, snap: &Snapshot) {
+fn minimap_chrome(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let mm = minimap_rect(snap);
+    // Geometry for wheel zoom (no hit — clicks still reach FrameXML ping / world).
+    state.minimap_rect = Some(mm);
     let chrome = MINIMAP_CHROME;
     // Border only — tiles sit in the hole via MinimapWidget.
     frame.border_box_w(

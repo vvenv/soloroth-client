@@ -1118,10 +1118,13 @@ impl Default for LootConfig {
 }
 
 /// One item / coin that landed in bags — native UI drains this into the fly-to-bag animation.
+///
+/// One event is one flying icon; `count` is only for the stack badge (never N sprites).
 #[derive(Clone, Debug)]
 pub(crate) struct LootFxEvent {
     pub icon: String,
     pub quality: u8,
+    pub count: u32,
 }
 
 /// Tee of [`LootFxEvent`]s for the Soloroth native HUD (empty when stock FrameXML owns loot FX).
@@ -1129,10 +1132,11 @@ pub(crate) struct LootFxEvent {
 pub(crate) struct LootFxTee(pub std::collections::VecDeque<LootFxEvent>);
 
 impl LootFxTee {
-    pub(crate) fn push_item(&mut self, icon: impl Into<String>, quality: u32) {
+    pub(crate) fn push_item(&mut self, icon: impl Into<String>, quality: u32, count: u32) {
         self.0.push_back(LootFxEvent {
             icon: icon.into(),
             quality: quality.min(6) as u8,
+            count: count.max(1),
         });
         while self.0.len() > 24 {
             self.0.pop_front();
@@ -1146,6 +1150,7 @@ impl LootFxTee {
         self.0.push_back(LootFxEvent {
             icon: coin_icon(copper).to_string(),
             quality: 1,
+            count: 1,
         });
         while self.0.len() > 24 {
             self.0.pop_front();
@@ -1449,7 +1454,7 @@ fn drain_receives(
                         ],
                     );
                     if let Some(fx) = fx.as_deref_mut() {
-                        fx.push_item(icon.clone(), quality);
+                        fx.push_item(icon.clone(), quality, r.count);
                     }
                 }
                 let line = r.in_chat.then(|| {

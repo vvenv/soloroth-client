@@ -110,6 +110,8 @@ pub(crate) struct Scene<'w, 's> {
     /// ([`crate::ui_unit::views`]).
     view_log: ResMut<'w, crate::ui_unit::views::ViewLog>,
     field_notices: ResMut<'w, crate::field_watch::NoticeLane>,
+    /// Native breath / fatigue bars; cleared with the stock `StopMirrorTimers` on release.
+    mirror_timers: Option<ResMut<'w, crate::ui_mirror::MirrorTimers>>,
     /// The guid-scoped selection teardowns (`0x493910(guid, 1)`) a watcher raises, run at the
     /// packet's end; absent in a harness without targets.
     deselect: Option<ResMut<'w, crate::target::OwedSelects>>,

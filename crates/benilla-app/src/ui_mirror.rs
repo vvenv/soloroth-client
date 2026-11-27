@@ -2,11 +2,11 @@
 //! `MIRROR_TIMER_START`, `_PAUSE` and `_STOP` (`UIParent.lua:97`, `MirrorTimer.lua:73-74`) on the
 //! notice lane at their packet, as the handler `0x5e7990` signals inside itself. The stock bars
 //! integrate `value + scale * elapsed` every `OnUpdate`, so a packet every few seconds paints a
-//! smooth countdown.
+//! smooth countdown. Native UI reads the same integrated state from [`MirrorTimers`].
 //!
-//! The client computes nothing: vmangos's `Player::UpdateMirrorTimers` runs the timers off its own
-//! liquid checks and ships a value and a signed rate, so there is no local underwater predicate to
-//! disagree with the drowning damage that follows.
+//! The client computes nothing beyond that integration: vmangos's `Player::UpdateMirrorTimers`
+//! runs the timers off its own liquid checks and ships a value and a signed rate, so there is no
+//! local underwater predicate to disagree with the drowning damage that follows.
 
 use benilla_ui::script::{ScriptValue, UiScript};
 use bevy::prelude::*;
@@ -14,6 +14,111 @@ use bevy::prelude::*;
 use benilla_protocol::messages::{MirrorTimerKind, MirrorTimerStart};
 
 use crate::ui_action::Spells;
+
+/// Live mirror-timer values for the native HUD (and any other non-Lua consumer).
+///
+/// Index is the wire kind (0 fatigue, 1 breath, 2 feign death). Stock `MirrorTimer.lua` assigns
+/// free frames in start order; native stacks by kind so the breath bar always sits in one place.
+#[derive(Resource, Default, Debug)]
+pub(crate) struct MirrorTimers {
+    slots: [Option<RunningMirror>; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RunningMirror {
+    /// Bar seconds left (`MirrorTimer.lua` stores ms/1000).
+    remaining_s: f32,
+    duration_s: f32,
+    /// Signed rate in bar-seconds per second (`-1` drain, `+10` refill).
+    scale: i32,
+    paused: bool,
+    spell_id: u32,
+}
+
+impl MirrorTimers {
+    fn apply(&mut self, edge: MirrorTimerEdge) {
+        let Some(kind) = MirrorTimerKind::from_wire(edge.kind()) else {
+            return;
+        };
+        let i = kind.to_wire() as usize;
+        match edge {
+            MirrorTimerEdge::Start(start) => {
+                self.slots[i] = Some(RunningMirror {
+                    remaining_s: start.remaining_ms as f32 / 1000.0,
+                    duration_s: start.duration_ms.max(1) as f32 / 1000.0,
+                    scale: start.scale,
+                    paused: start.paused,
+                    spell_id: start.spell_id,
+                });
+            }
+            MirrorTimerEdge::Pause { paused, .. } => {
+                if let Some(slot) = self.slots[i].as_mut() {
+                    slot.paused = paused;
+                }
+            }
+            MirrorTimerEdge::Stop { .. } => {
+                self.slots[i] = None;
+            }
+        }
+    }
+
+    fn clear_all(&mut self) {
+        self.slots = [None, None, None];
+    }
+
+    /// `value + scale * elapsed` between packets (`MirrorTimer.lua:106`).
+    fn tick(&mut self, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        for slot in self.slots.iter_mut().flatten() {
+            if slot.paused || slot.scale == 0 {
+                continue;
+            }
+            let next = slot.remaining_s + slot.scale as f32 * dt;
+            slot.remaining_s = next.clamp(0.0, slot.duration_s);
+        }
+    }
+
+    /// Snapshot rows in kind order (fatigue, breath, feign), only active slots.
+    pub(crate) fn snaps(&self, spell_name: impl Fn(u32) -> Option<String>) -> Vec<soloroth_ui::snapshot::MirrorTimerSnap> {
+        let mut out = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(slot) = slot else {
+                continue;
+            };
+            let Some(kind) = MirrorTimerKind::from_wire(i as u32) else {
+                continue;
+            };
+            let caption = match spell_name(slot.spell_id) {
+                Some(name) if !name.is_empty() => name,
+                _ => native_caption(kind).to_string(),
+            };
+            let frac = if slot.duration_s > 0.0 {
+                (slot.remaining_s / slot.duration_s).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            out.push(soloroth_ui::snapshot::MirrorTimerSnap {
+                kind: i as u8,
+                caption,
+                frac,
+                remaining_s: slot.remaining_s,
+                duration_s: slot.duration_s,
+            });
+        }
+        out
+    }
+}
+
+/// Product-UI labels (stock uses `BREATH_LABEL` / `EXHAUSTION_LABEL` globals).
+fn native_caption(kind: MirrorTimerKind) -> &'static str {
+    match kind {
+        MirrorTimerKind::Fatigue => "疲劳",
+        MirrorTimerKind::Breath => "溺水",
+        MirrorTimerKind::FeignDeath => "假死",
+    }
+}
 
 /// One mirror-timer edge off the wire, as the notice lane carries it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,12 +218,18 @@ pub(crate) fn fire_edge(script: &mut UiScript, edge: MirrorTimerEdge, spells: Op
 
 /// `StopMirrorTimers` (`0x5e9b90`), which the active player's release runs (`0x5e9b55`): a
 /// `MIRROR_TIMER_STOP` for each of types 0 to 2 in turn (`0x5e9ba5`), with no test of whether one
-/// runs.
-pub(crate) fn stop_all(lane: &mut crate::field_watch::NoticeLane) {
+/// runs. Also clears the native [`MirrorTimers`] seat.
+pub(crate) fn stop_all(
+    lane: &mut crate::field_watch::NoticeLane,
+    timers: Option<&mut MirrorTimers>,
+) {
     for kind in 0..3 {
         lane.write(crate::field_watch::FieldNotice::MirrorTimer(
             MirrorTimerEdge::Stop { kind },
         ));
+    }
+    if let Some(timers) = timers {
+        timers.clear_all();
     }
 }
 
@@ -128,7 +239,7 @@ mod net {
     use benilla_protocol::{SessionEvent, SessionEventKind};
     use bevy::prelude::*;
 
-    use super::MirrorTimerEdge;
+    use super::{MirrorTimerEdge, MirrorTimers};
     use crate::field_watch::{FieldNotice, NoticeLane};
     use crate::net::NetHandlerApp;
 
@@ -145,7 +256,11 @@ mod net {
     /// Deviation: a type with no bar is dropped, because no bar appears either way: the reference
     /// fires it as `"UNKNOWN"` (`0x5e7ae0`) and `MirrorTimer_Show` errors on its nil colour before
     /// `Show()`. vmangos's `NUM_CLIENT_TIMERS` keeps its fourth timer off the wire.
-    fn on_edge(In(ev): In<SessionEvent>, mut lane: ResMut<NoticeLane>) {
+    fn on_edge(
+        In(ev): In<SessionEvent>,
+        mut lane: ResMut<NoticeLane>,
+        mut timers: ResMut<MirrorTimers>,
+    ) {
         let edge = match ev {
             SessionEvent::MirrorTimerStart(start) => MirrorTimerEdge::Start(start),
             SessionEvent::MirrorTimerPause { kind, paused } => {
@@ -157,6 +272,7 @@ mod net {
         let Some(kind) = MirrorTimerKind::from_wire(edge.kind()) else {
             return;
         };
+        timers.apply(edge);
         lane.write(FieldNotice::MirrorTimer(edge));
         let tutorial = match (edge, kind) {
             (MirrorTimerEdge::Start(_), MirrorTimerKind::Fatigue) => crate::tutorial::id::FATIGUE,
@@ -167,10 +283,16 @@ mod net {
     }
 }
 
+fn tick_mirror_timers(time: Res<Time<Real>>, mut timers: ResMut<MirrorTimers>) {
+    timers.tick(time.delta_secs());
+}
+
 pub(crate) struct UiMirrorPlugin;
 
 impl Plugin for UiMirrorPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<MirrorTimers>()
+            .add_systems(Update, tick_mirror_timers);
         net::register(app);
     }
 }
@@ -218,5 +340,29 @@ mod tests {
         );
         // An id the catalog cannot resolve falls back as a spell-less timer does.
         assert_eq!(caption(MirrorTimerKind::Breath, None, &labels), "[BREATH]");
+    }
+
+    #[test]
+    fn native_state_drains_at_the_signed_rate() {
+        let mut timers = MirrorTimers::default();
+        timers.apply(MirrorTimerEdge::Start(MirrorTimerStart {
+            kind: MirrorTimerKind::Breath.to_wire(),
+            remaining_ms: 45_000,
+            duration_ms: 60_000,
+            scale: -1,
+            paused: false,
+            spell_id: 0,
+        }));
+        timers.tick(5.0);
+        let snaps = timers.snaps(|_| None);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].caption, "溺水");
+        assert!((snaps[0].remaining_s - 40.0).abs() < 0.01);
+        assert!((snaps[0].frac - 40.0 / 60.0).abs() < 0.01);
+
+        timers.apply(MirrorTimerEdge::Stop {
+            kind: MirrorTimerKind::Breath.to_wire(),
+        });
+        assert!(timers.snaps(|_| None).is_empty());
     }
 }

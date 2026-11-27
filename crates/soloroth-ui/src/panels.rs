@@ -362,18 +362,76 @@ fn clip_line(s: &str, max_w: f32, size: f32) -> String {
 }
 
 fn wrap_tip_line(s: &str, max_w: f32, size: f32) -> Vec<String> {
+    wrap_by_width(s, max_w, size, tip_char_width, false)
+}
+
+/// Plain (non-outline) advance: CJK ≈ em + hair for the host's +1 device step.
+fn plain_char_width(c: char, size: f32) -> f32 {
+    if c.is_ascii() {
+        size * 0.55
+    } else {
+        size * 1.02
+    }
+}
+
+#[cfg(test)]
+fn plain_text_width(s: &str, size: f32) -> f32 {
+    s.chars().map(|c| plain_char_width(c, size)).sum()
+}
+
+fn is_cjk_soft_break(c: char) -> bool {
+    matches!(c, '。' | '！' | '？' | '；' | '…' | '、' | '，')
+}
+
+/// Last soft-break byte index in `cur` whose prefix is at least ~half of `max_w`.
+fn soft_break_at(cur: &str, max_w: f32, size: f32, char_w: fn(char, f32) -> f32) -> Option<usize> {
+    let min_w = max_w * 0.45;
+    let mut best = None;
+    let mut w = 0.0;
+    for (i, c) in cur.char_indices() {
+        w += char_w(c, size);
+        if is_cjk_soft_break(c) && w >= min_w {
+            let after = i + c.len_utf8();
+            if after < cur.len() {
+                best = Some(after);
+            }
+        }
+    }
+    best
+}
+
+fn wrap_by_width(
+    s: &str,
+    max_w: f32,
+    size: f32,
+    char_w: fn(char, f32) -> f32,
+    prefer_soft: bool,
+) -> Vec<String> {
+    let measure = |t: &str| t.chars().map(|c| char_w(c, size)).sum::<f32>();
     // Epsilon: f32 measure round-trip can sit a hair under the plate inner width.
-    if tip_text_width(s, size) <= max_w + 0.05 {
+    if measure(s) <= max_w + 0.05 {
         return vec![s.to_string()];
     }
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut cur_w = 0.0;
     for c in s.chars() {
-        let cw = tip_char_width(c, size);
+        let cw = char_w(c, size);
         if !cur.is_empty() && cur_w + cw > max_w {
-            out.push(std::mem::take(&mut cur));
-            cur_w = 0.0;
+            let at = if prefer_soft {
+                soft_break_at(&cur, max_w, size, char_w).unwrap_or(cur.len())
+            } else {
+                cur.len()
+            };
+            if at < cur.len() {
+                let rest = cur[at..].to_string();
+                out.push(cur[..at].to_string());
+                cur = rest;
+                cur_w = measure(&cur);
+            } else {
+                out.push(std::mem::take(&mut cur));
+                cur_w = 0.0;
+            }
         }
         cur.push(c);
         cur_w += cw;
@@ -382,6 +440,11 @@ fn wrap_tip_line(s: &str, max_w: f32, size: f32) -> Vec<String> {
         out.push(cur);
     }
     out
+}
+
+/// Gossip greeting: plain label measure + break after 。！？… when near the wrap point.
+fn wrap_greet_line(s: &str, max_w: f32, size: f32) -> Vec<String> {
+    wrap_by_width(s, max_w, size, plain_char_width, true)
 }
 
 #[cfg(test)]
@@ -423,6 +486,25 @@ mod tip_tests {
     #[test]
     fn short_line_stays_one_row() {
         assert_eq!(wrap_tip_line("拾取后绑定", 200.0, 12.0).len(), 1);
+    }
+
+    #[test]
+    fn greet_wraps_after_ellipsis_not_mid_clause() {
+        let s = "现在还不是让你长眠的时候。我会帮你起死回生……但你也要为此付出一些代价。";
+        let max_w = crate::chrome::width::M - crate::chrome::PAD * 2.0;
+        let rows = wrap_greet_line(s, max_w, 13.0);
+        assert!(rows.len() >= 2, "{rows:?}");
+        assert!(
+            rows[0].ends_with('…') || rows[0].ends_with('。'),
+            "greet should break on punctuation, got {:?}",
+            rows[0]
+        );
+        assert!(
+            !rows[0].ends_with("但你也要"),
+            "must not orphan the price clause mid-phrase: {rows:?}"
+        );
+        assert_eq!(rows.join(""), s);
+        assert!(rows.iter().all(|r| plain_text_width(r, 13.0) <= max_w + 0.05));
     }
 
     #[test]
@@ -899,8 +981,15 @@ fn paint_craft_row(
 /// Character panel outer size (host seats the 3D booth from the same layout).
 /// Content group ≈ 452px with the wider stats column; [`chrome::width::L`] still fits.
 pub const CHARACTER_PANEL_W: f32 = crate::chrome::width::L;
-/// Title + paperdoll (8×36 slots + gaps) + weapon row + pad.
-pub const CHARACTER_PANEL_H: f32 = 460.0;
+/// Title → well (8×36 + gaps) → weapon row → pad. No separate name row under the chrome.
+pub const CHARACTER_PANEL_H: f32 = {
+    const SLOT: f32 = 36.0;
+    const GAP: f32 = 4.0;
+    const ROWS: f32 = 8.0;
+    const WELL_H: f32 = ROWS * SLOT + (ROWS - 1.0) * GAP;
+    const WELL_TOP: f32 = crate::chrome::TITLE_H + crate::chrome::PAD;
+    WELL_TOP + WELL_H + 8.0 + SLOT + crate::chrome::PAD
+};
 
 /// Vanilla paperdoll columns (wire 0..18): sides + weapons under the model.
 const CHAR_LEFT: [usize; 8] = [0, 1, 2, 14, 4, 3, 18, 8]; // head…wrist
@@ -972,7 +1061,7 @@ fn paperdoll_well_in(panel: Rect, with_stats: bool) -> Rect {
     // Eight side rows (vanilla); weapons sit under the well.
     let rows = 8.0;
     let well_h = rows * slot_sz + (rows - 1.0) * gap;
-    let well_y = panel.y + 56.0;
+    let well_y = panel.y + crate::chrome::TITLE_H + crate::chrome::PAD;
     // left slots | well | right slots [| stats] — centred as a group inside the panel.
     let stats_extra = if with_stats {
         12.0 + CHAR_STATS_W
@@ -992,9 +1081,7 @@ fn paint_character(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         snap,
         PaperdollOpts {
             key: "character",
-            title: "角色",
-            name_line: format!("{}  等级 {}", snap.player.name, snap.player.level),
-            name_color: tokens::class_color(snap.player.class_id),
+            title: format!("{}  等级 {}", snap.player.name, snap.player.level),
             equipment: &snap.equipment,
             with_stats: true,
             equip_hit_base: id::EQUIP_BASE,
@@ -1005,9 +1092,7 @@ fn paint_character(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 
 struct PaperdollOpts<'a> {
     key: &'a str,
-    title: &'a str,
-    name_line: String,
-    name_color: [f32; 4],
+    title: String,
     equipment: &'a [crate::snapshot::EquipSlotSnap],
     with_stats: bool,
     equip_hit_base: HitId,
@@ -1026,17 +1111,9 @@ fn paint_paperdoll(
         state,
         snap,
         opts.key,
-        opts.title,
+        &opts.title,
         CHARACTER_PANEL_W,
         CHARACTER_PANEL_H,
-    );
-    frame.label_outlined(
-        Rect::new(r.x + 16.0, r.y + 32.0, r.w - 32.0, 20.0),
-        state.panel_paint_z + 4,
-        opts.name_line,
-        14.0,
-        opts.name_color,
-        Align::Left,
     );
 
     let slot_sz = 36.0;
@@ -1377,9 +1454,7 @@ fn paint_inspect(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         snap,
         PaperdollOpts {
             key: "inspect",
-            title: "观察",
-            name_line: format!("{}  等级 {}{}", ins.name, ins.level, class_bit),
-            name_color: tokens::class_color(ins.class_id),
+            title: format!("{}  等级 {}{}", ins.name, ins.level, class_bit),
             equipment: &ins.equipment,
             with_stats: false,
             equip_hit_base: id::INSPECT_EQUIP_BASE,
@@ -1710,6 +1785,9 @@ fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 }
             }
             paint_map_hover_fusion(frame, state, snap, canvas);
+            if let Some((u, v)) = corpse_map_uv(state, snap) {
+                paint_map_corpse(frame, canvas, u, v, state.panel_paint_z);
+            }
             if let Some((u, v)) = player_map_uv(state, snap) {
                 paint_map_pip(frame, canvas, u, v, state.panel_paint_z);
             }
@@ -1911,6 +1989,9 @@ fn paint_map_world_sheet(frame: &mut Frame, state: &UiState, snap: &Snapshot, ca
     }
     paint_map_tiles(frame, canvas, "World", state.panel_paint_z);
     paint_map_hover_fusion(frame, state, snap, canvas);
+    if let Some((u, v)) = corpse_world_sheet_uv(snap) {
+        paint_map_corpse(frame, canvas, u, v, state.panel_paint_z);
+    }
     if let Some((u, v)) = player_world_sheet_uv(snap) {
         paint_map_pip(frame, canvas, u, v, state.panel_paint_z);
     }
@@ -1949,6 +2030,24 @@ fn paint_map_landmarks(
             text: None,
         });
     }
+}
+
+/// Stock `WorldMapCorpse`: POIIcons cell 7 (same as the minimap corpse landmark).
+fn paint_map_corpse(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
+    const POI: &str = "Interface\\Minimap\\POIIcons";
+    // Cell 7 = col 7, row 0 of the 8×8 atlas (`corpse_landmark` icon).
+    const UV: [f32; 4] = [7.0 / 8.0, 1.0, 0.0, 1.0 / 8.0];
+    let icon_s = (canvas.w.min(canvas.h) * 0.032).clamp(14.0, 20.0);
+    let cx = canvas.x + u * canvas.w;
+    let cy = canvas.y + v * canvas.h;
+    frame.quads.push(crate::quad::Quad {
+        rect: Rect::new(cx - icon_s * 0.5, cy - icon_s * 0.5, icon_s, icon_s),
+        z: z + 8,
+        color: [1.0, 1.0, 1.0, 1.0],
+        texture: Some(POI.into()),
+        uv: Some(UV),
+        text: None,
+    });
 }
 
 fn paint_map_pip(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
@@ -2059,6 +2158,11 @@ fn map_hover_fusion(state: &UiState, snap: &Snapshot) -> Option<MapHoverFusion> 
         }
         for p in &z.places {
             consider(&mut best, &p.name, p.u, p.v);
+        }
+        if let Some((cu, cv)) = corpse_map_uv(state, snap) {
+            if let Some(c) = snap.map_corpse.as_ref() {
+                consider(&mut best, &c.name, cu, cv);
+            }
         }
         let name = best.map(|(_, n)| n).unwrap_or_else(|| z.name.clone());
         return Some(MapHoverFusion {
@@ -2174,12 +2278,30 @@ fn player_map_uv(state: &UiState, snap: &Snapshot) -> Option<(f32, f32)> {
         return player_world_sheet_uv(snap);
     }
     let (_file, (l, r, t, b)) = map_art(state, snap);
+    wow_xy_to_map_uv(l, r, t, b, snap.pos_x, snap.pos_y)
+}
+
+/// Corpse pip when its display map matches the viewed continent / world sheet.
+fn corpse_map_uv(state: &UiState, snap: &Snapshot) -> Option<(f32, f32)> {
+    let corpse = snap.map_corpse.as_ref()?;
+    if state.map_world {
+        return corpse_world_sheet_uv(snap);
+    }
+    let viewed = viewed_continent_map_id(state, snap)?;
+    if corpse.map_id != viewed {
+        return None;
+    }
+    let (_file, (l, r, t, b)) = map_art(state, snap);
+    wow_xy_to_map_uv(l, r, t, b, corpse.x, corpse.y)
+}
+
+fn wow_xy_to_map_uv(l: f32, r: f32, t: f32, b: f32, wx: f32, wy: f32) -> Option<(f32, f32)> {
     if (l - r).abs() < 1.0 || (t - b).abs() < 1.0 {
         return None;
     }
     // Same axis law as benilla_world::map_proj::zone_uv (wy→u, wx→v).
-    let u = 1.0 - (snap.pos_y - r) / (l - r);
-    let v = 1.0 - (snap.pos_x - b) / (t - b);
+    let u = 1.0 - (wy - r) / (l - r);
+    let v = 1.0 - (wx - b) / (t - b);
     if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
         Some((u, v))
     } else {
@@ -2187,12 +2309,29 @@ fn player_map_uv(state: &UiState, snap: &Snapshot) -> Option<(f32, f32)> {
     }
 }
 
+/// Continent map id for the current map panel view (zones share it).
+fn viewed_continent_map_id(state: &UiState, snap: &Snapshot) -> Option<u32> {
+    if let Some(i) = state.map_zone {
+        return snap.map_zones.get(i).map(|z| z.map_id);
+    }
+    snap.map_zones
+        .first()
+        .map(|z| z.map_id)
+        .or_else(|| snap.map_world_sheets.get(state.map_continent).map(|s| s.map_id))
+}
+
 /// Player pip on the Azeroth sheet: stock `world_uv` (`0x4a7360` world mode).
 fn player_world_sheet_uv(snap: &Snapshot) -> Option<(f32, f32)> {
-    let sheet = snap
-        .map_world_sheets
-        .iter()
-        .find(|s| s.map_id == snap.map_id)?;
+    world_sheet_uv(snap, snap.map_id, snap.pos_x, snap.pos_y)
+}
+
+fn corpse_world_sheet_uv(snap: &Snapshot) -> Option<(f32, f32)> {
+    let corpse = snap.map_corpse.as_ref()?;
+    world_sheet_uv(snap, corpse.map_id, corpse.x, corpse.y)
+}
+
+fn world_sheet_uv(snap: &Snapshot, map_id: u32, wx: f32, wy: f32) -> Option<(f32, f32)> {
+    let sheet = snap.map_world_sheets.iter().find(|s| s.map_id == map_id)?;
     if sheet.scale <= 0.0 {
         return None;
     }
@@ -2202,8 +2341,8 @@ fn player_world_sheet_uv(snap: &Snapshot) -> Option<(f32, f32)> {
     const TILE_YARDS: f32 = 533.333_3;
     let k_u = 1.0 / (SPAN_U * TILE_YARDS);
     let k_v = 1.0 / (SPAN_V * TILE_YARDS);
-    let u = (sheet.offset_u * (1.0 / SPAN_U) + 0.5) - snap.pos_y * k_u * sheet.scale;
-    let v = (sheet.offset_v * (1.0 / SPAN_V) + 0.5) - snap.pos_x * k_v * sheet.scale;
+    let u = (sheet.offset_u * (1.0 / SPAN_U) + 0.5) - wy * k_u * sheet.scale;
+    let v = (sheet.offset_v * (1.0 / SPAN_V) + 0.5) - wx * k_v * sheet.scale;
     if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
         Some((u, v))
     } else {
@@ -2893,6 +3032,8 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const GREET_LINE: f32 = 18.0;
     const ROW_H: f32 = 34.0;
     const ICON: f32 = 18.0;
+    // Body sits a full PAD under the title strip (after_title's +4 was too tight for prose).
+    const GREET_TOP: f32 = crate::chrome::PAD;
     let total = snap.gossip.len();
     let max_off = total.saturating_sub(VIS);
     // Keep list_offset aligned with the painted page (leftover › from another panel
@@ -2914,7 +3055,7 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 if line.is_empty() {
                     vec![String::new()]
                 } else {
-                    wrap_tip_line(line, text_w, GREET_FONT)
+                    wrap_greet_line(line, text_w, GREET_FONT)
                 }
             })
             .collect()
@@ -2927,7 +3068,7 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let options_h = if total == 0 { 28.0 } else { n as f32 * ROW_H };
     let gap = if greet_h > 0.0 && total > 0 { 8.0 } else { 0.0 };
     // Height follows content — no forced empty plate (spirit healer is one short option).
-    let h = crate::chrome::TITLE_H + 8.0 + greet_h + gap + options_h + crate::chrome::PAD;
+    let h = crate::chrome::TITLE_H + GREET_TOP + greet_h + gap + options_h + crate::chrome::PAD;
     let r = panel_shell_size(frame, state, snap, "gossip", "对话", panel_w, h);
     // ‹ › only when options actually spill past one page.
     if total > VIS {
@@ -2936,7 +3077,7 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 
     let cx = crate::chrome::content_x(r);
     let cw = crate::chrome::content_w(r);
-    let mut y = crate::chrome::after_title(r);
+    let mut y = r.y + crate::chrome::TITLE_H + GREET_TOP;
     for (i, line) in greet_lines.iter().enumerate() {
         frame.label(
             Rect::new(cx, y + i as f32 * GREET_LINE, cw, GREET_LINE - 1.0),

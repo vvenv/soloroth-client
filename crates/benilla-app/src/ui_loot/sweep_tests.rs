@@ -269,13 +269,63 @@ fn auto_loot_default_sweeps_a_pickpocket_and_a_disenchant_window() {
             });
             open(&mut l, CORPSE, loot_type, 0, vec![row(0, LINEN)]);
             let stores = sent(&l);
+            // Native UI closes leftovers after the sweep (`LootRelease`); FrameXML would leave
+            // the window open with `LOOT_OPENED` and send only the store here.
+            let stored = matches!(
+                stores.first(),
+                Some(ClientCommand::AutostoreLootItem { slot: 0 })
+            ) && stores.iter().all(|c| {
+                matches!(
+                    c,
+                    ClientCommand::AutostoreLootItem { .. } | ClientCommand::LootRelease { .. }
+                )
+            });
             assert_eq!(
-                matches!(stores[..], [ClientCommand::AutostoreLootItem { slot: 0 }]),
-                swept,
+                stored, swept,
                 "type {loot_type}, on {on}, shift {shift}: {stores:?}"
             );
+            if !swept {
+                assert!(stores.is_empty(), "{stores:?}");
+            }
         }
     }
+}
+
+/// Native UI auto-loot of a disenchant window with leftovers must close once, not re-enter
+/// `EndLootWindow`'s disenchant hold (`0x48f245` → sweep) which would recurse until the stack
+/// overflows (launcher 「客户端退出（6）」 / SIGABRT).
+#[test]
+fn native_auto_loot_of_a_disenchant_window_with_leftovers_closes_once() {
+    assert!(
+        crate::run_mode::native_ui(),
+        "native UI is the product default; the hang only appears there"
+    );
+    let mut l = client();
+    l.app
+        .world_mut()
+        .resource_mut::<super::LootConfig>()
+        .auto_loot = true;
+    open(&mut l, CORPSE, DISENCHANT, 0, vec![row(0, LINEN)]);
+    let stores = sent(&l);
+    assert!(
+        matches!(
+            stores[..],
+            [
+                ClientCommand::AutostoreLootItem { slot: 0 },
+                ClientCommand::LootRelease { guid: CORPSE }
+            ]
+        ),
+        "one store then close, not a re-sweep loop: {stores:?}"
+    );
+    assert!(
+        l.app.world().resource::<LootLatch>().0.is_none(),
+        "session released; leftovers stay on the source"
+    );
+    let events = seen(&mut l);
+    assert!(
+        events.contains("LOOT_CLOSED"),
+        "closed without another sweep: {events}"
+    );
 }
 
 /// `SMSG_LOOT_MONEY_NOTIFY` shows `LOOT_MONEY_SPLIT` over the coins as a `CHAT_MSG_MONEY` line at

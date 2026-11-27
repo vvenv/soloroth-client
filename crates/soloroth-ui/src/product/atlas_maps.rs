@@ -1,5 +1,5 @@
 //! Atlas map keys, legend lines, and dungeon→map mapping (from AtlasMaps.lua + zhCN).
-//! Generated for native dungeon map tab; textures: Interface\\AddOns\\Atlas\\Images\\Maps\\<key>.
+//! Native dungeon map tab; BLPs in Data/patch-M.MPQ as Interface\\AddOns\\Atlas\\Images\\Maps\\<key>.
 
 /// One legend row under an Atlas map.
 #[derive(Clone, Copy, Debug)]

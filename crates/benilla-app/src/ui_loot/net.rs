@@ -173,14 +173,17 @@ pub(super) fn on_removed(In(ev): In<SessionEvent>, mut window: WindowPacket) {
 
 fn on_money_notify(
     In(ev): In<SessionEvent>,
-    mut vm: crate::script_calls::HostedVm,
+    // LootFxTee also lives on LootSteps inside HostedVm — same system as a bare ResMut would B0002.
+    mut set: crate::script_calls::disjoint::Pair<
+        crate::script_calls::HostedVm<'static, 'static>,
+        Option<ResMut<'static, super::LootFxTee>>,
+    >,
     chat: Res<crate::ui_chat::ChatLog>,
-    mut fx: Option<ResMut<super::LootFxTee>>,
 ) {
     if let SessionEvent::LootMoneyNotify { amount } = ev {
         debug!("net: loot money {amount}");
-        loot_money_notify(amount, &mut vm, &chat);
-        if let Some(fx) = fx.as_mut() {
+        loot_money_notify(amount, &mut set.p0(), &chat);
+        if let Some(fx) = set.p1().as_mut() {
             fx.push_money(amount);
         }
     }

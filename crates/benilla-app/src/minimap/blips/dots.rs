@@ -296,6 +296,38 @@ pub(in crate::minimap) fn emit_player_arrow(ctx: &BlipCtx, facing: f32, quads: &
     );
 }
 
+/// Red fill for the corpse rim chevron (stand-in for `Rotating-MinimapCorpseArrow`).
+const CORPSE_ARROW_FILL: [f32; 4] = [0.85, 0.12, 0.12, 1.0];
+
+/// Native-UI stand-in for the corpse rim Model child: when the corpse is past 0.8 of the view
+/// radius, a red chevron on the rim toward it. In-range corpses stay as POIIcons cell 7 from
+/// [`super::emit_landmarks`] (which also owns the rim hover probe).
+pub(in crate::minimap) fn emit_corpse_rim(
+    ctx: &BlipCtx,
+    corpse: Option<&benilla_formats::AreaPoi>,
+    quads: &mut UiQuads,
+) {
+    let Some(poi) = corpse else {
+        return;
+    };
+    let d = ((poi.pos[0] - ctx.wx).powi(2) + (poi.pos[1] - ctx.wy).powi(2)).sqrt();
+    if d / ctx.radius_yd <= super::BLIP_EDGE_RATIO {
+        return;
+    }
+    let rect = super::rim_arrow_rect(ctx, poi.pos);
+    let facing = super::bearing(ctx.wx, ctx.wy, poi.pos[0], poi.pos[1]);
+    let size = ctx.side * (PARTY_RIM_ARROW_PX / BLIP_BASIS_PX);
+    push_facing_arrow(
+        quads,
+        rect.center(),
+        facing,
+        size,
+        with_alpha(ARROW_OUTLINE, ctx.alpha),
+        with_alpha(CORPSE_ARROW_FILL, ctx.alpha),
+        ctx.z,
+    );
+}
+
 /// The party and pet dots, the in-range half of the party placement `0x6dad10`: blue cell 4 at
 /// 1.3× for each of the five [`group_records`] records within 0.8 of the radius
 /// (`0x4ed6b0`-`0x4ed7a7`), drawn last in the map's own layer (`0x4ed7b7`), under every arrow

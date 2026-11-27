@@ -36,6 +36,7 @@ pub fn paint(mode: Mode, state: &mut UiState, snap: &Snapshot) -> Frame {
     let mut frame = Frame::default();
     // Fresh each frame; focused fields re-stamp while painting.
     state.ime_anchor = None;
+    state.minimap_rect = None;
     match mode {
         Mode::Glue => {
             glue::paint(&mut frame, state, snap);

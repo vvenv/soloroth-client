@@ -539,7 +539,9 @@ impl LootSteps<'_, '_> {
                     && self.loot.native_hide_panel
                     && self.loot.pending_bind_confirm.is_none()
                 {
-                    self.end_window(script, false);
+                    // Already swept: `EndLootWindow` would re-sweep a disenchant hold
+                    // (`0x48f245` → `0x4c1fa0`) and recurse until the stack overflows.
+                    self.close_after_sweep(script);
                 } else {
                     script.fire_event("LOOT_OPENED", vec![]);
                 }
@@ -547,6 +549,29 @@ impl LootSteps<'_, '_> {
         } else {
             self.end_window(script, false);
         }
+    }
+
+    /// Close after an auto-loot sweep with leftovers still on the window: the non-hold arm of
+    /// [`Self::end_window`], so a disenchant session does not re-enter [`Self::sweep`].
+    fn close_after_sweep(&mut self, script: &mut UiScript) {
+        let Some(_) = self.loot.source() else {
+            return;
+        };
+        if self.loot.window_closed_since() {
+            self.end_window(script, false);
+            return;
+        }
+        let closed = close_interaction_in_place(
+            &mut self.loot,
+            &mut self.latch,
+            Some(&self.net),
+            Some(&self.items),
+        );
+        if let Some(source) = self.dead.dead_unit(closed) {
+            self.loot.then.push(Then::Deselect(source));
+        }
+        self.loot.then.push(Then::Announce);
+        self.owe_unlocks();
     }
 
     /// Run what a function owed after its signal's listeners.

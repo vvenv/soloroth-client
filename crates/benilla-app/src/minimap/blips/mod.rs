@@ -27,9 +27,9 @@
 //!
 //! Deviation: dots re-project every frame, where the reference draws coordinates about 1 s
 //! stale, because that staleness is a throttle quirk. Soloroth native UI (no FrameXML Minimap)
-//! also draws the player-facing arrow and out-of-range party rim arrows as filled chevrons —
-//! the reference leaves those to the Minimap's engine `Model` children — and feeds the same
-//! probe text ([`blip_tooltip_text`]) into the native hover plate instead of `GameTooltip`.
+//! also draws the player-facing arrow and out-of-range party / corpse rim arrows as filled
+//! chevrons — the reference leaves those to the Minimap's engine `Model` children — and feeds
+//! the same probe text ([`blip_tooltip_text`]) into the native hover plate instead of `GameTooltip`.
 //!
 //! The cross-interior grey (`0xffb0b0b0`) comes from an indoor-containment mismatch; the
 //! reference's compare (`0x670540`) is untraced. The tooltip sits at the cursor; its exact seat
@@ -38,7 +38,8 @@
 mod dots;
 
 pub(super) use dots::{
-    emit_party_dots, emit_player_arrow, emit_quest_dots, emit_tracking_dots, SelfTracking,
+    emit_corpse_rim, emit_party_dots, emit_player_arrow, emit_quest_dots, emit_tracking_dots,
+    SelfTracking,
 };
 
 use bevy::math::Rect;

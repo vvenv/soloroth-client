@@ -4,8 +4,8 @@ use crate::product::{self, hit as phit};
 use crate::quad::{Frame, HitId, Rect};
 use crate::snapshot::{CraftRow, Snapshot};
 use crate::state::{
-    action_ui_to_wire, id, ContentDrag, DragPayload, MapMenu, PanelDrag, UnitMenu, UnitMenuKind,
-    UiState,
+    action_ui_to_wire, id, ContentDrag, DragPayload, MapMenu, PanelDrag, PendingDestroy, UnitMenu,
+    UnitMenuKind, UiState,
 };
 
 // HitId patterns below match the const ids in `state::id`.
@@ -284,6 +284,19 @@ pub fn paged_panel_wheel(state: &mut UiState, x: f32, y: f32, up: bool) {
     page_panel(state, &key, if up { -1 } else { 1 });
 }
 
+/// Pointer over the minimap tile (geometry from last paint; not a click hit).
+pub fn minimap_takes_wheel(state: &UiState, x: f32, y: f32) -> bool {
+    state
+        .minimap_rect
+        .is_some_and(|r| r.contains(x, y))
+}
+
+/// One wheel notch over the minimap: `up` zooms in (higher index, tighter radius).
+pub fn minimap_wheel(state: &mut UiState, up: bool) {
+    let step: i8 = if up { 1 } else { -1 };
+    state.minimap_zoom_delta = state.minimap_zoom_delta.saturating_add(step);
+}
+
 /// Route a native-UI wheel notch. Returns true when consumed (do not zoom the camera).
 pub fn try_native_wheel(state: &mut UiState, hit: Option<u32>, x: f32, y: f32, up: bool) -> bool {
     if hit.is_some_and(message_log_takes_wheel) {
@@ -296,6 +309,10 @@ pub fn try_native_wheel(state: &mut UiState, hit: Option<u32>, x: f32, y: f32, u
     }
     if paged_panel_takes_wheel(state, x, y) {
         paged_panel_wheel(state, x, y, up);
+        return true;
+    }
+    if minimap_takes_wheel(state, x, y) {
+        minimap_wheel(state, up);
         return true;
     }
     false
@@ -1303,6 +1320,63 @@ fn clear_drag(state: &mut UiState) {
     state.drag = None;
     state.drag_icon = None;
     state.content_drag = None;
+    state.pending_destroy = None;
+}
+
+/// Left-release empty world with a held cursor payload (classic world-drop delete confirm).
+///
+/// Bag / bank items arm [`UiState::pending_destroy`] (modal next paint); other payloads clear.
+/// Host must call this on release (after freelook Stop), not press — a press-time modal scrim
+/// would eat the release and leave the look cursor hidden.
+pub fn world_click_held(state: &mut UiState, snap: &Snapshot) -> Action {
+    match state.drag.clone() {
+        Some(DragPayload::Bag { page: _, index }) => {
+            let Some(slot) = snap.bag.get(index as usize).filter(|s| !s.empty) else {
+                clear_drag(state);
+                return Action::None;
+            };
+            arm_destroy(state, slot);
+            Action::None
+        }
+        Some(DragPayload::Bank { index }) => {
+            let Some(slot) = snap.bank.get(index as usize).filter(|s| !s.empty) else {
+                clear_drag(state);
+                return Action::None;
+            };
+            arm_destroy(state, slot);
+            Action::None
+        }
+        Some(
+            DragPayload::Spell(_)
+            | DragPayload::Action { .. }
+            | DragPayload::Equip(_)
+            | DragPayload::BagFace { .. },
+        ) => {
+            // Nothing leg: non-item payloads clear (`0x492de1`).
+            clear_drag(state);
+            Action::None
+        }
+        None => Action::None,
+    }
+}
+
+fn arm_destroy(state: &mut UiState, slot: &crate::snapshot::BagSlot) {
+    state.pending_destroy = Some(PendingDestroy {
+        wire_bag: slot.wire_bag,
+        wire_slot: slot.wire_slot,
+        count: 0,
+        name: slot.name.clone(),
+        quality: slot.quality,
+        icon: slot.icon.clone(),
+    });
+}
+
+/// Right-click empty world with a held payload: clear without destroying (classic).
+pub fn world_right_click_held(state: &mut UiState) -> Action {
+    if state.drag.is_some() || state.content_drag.is_some() {
+        clear_drag(state);
+    }
+    Action::None
 }
 
 /// Start a left-button content drag if `id` is a spell / bag / action source.
@@ -2605,7 +2679,16 @@ pub fn key(state: &mut UiState, key: &str) -> Action {
 pub fn key_snap(state: &mut UiState, key: &str, snap: &Snapshot) -> Action {
     match key {
         "Escape" => {
-            if state.drag.is_some() || state.content_drag.is_some() {
+            // Modal first (host also gates Escape); decline clears pending destroy + drag.
+            if snap.modal.is_some() {
+                return if crate::modal::esc_declines(snap) {
+                    Action::ModalDecline
+                } else {
+                    Action::None
+                };
+            }
+            if state.drag.is_some() || state.content_drag.is_some() || state.pending_destroy.is_some()
+            {
                 clear_drag(state);
                 return Action::None;
             }
@@ -3096,6 +3179,20 @@ mod action_drag_tests {
     }
 
     #[test]
+    fn wheel_over_minimap_zooms_and_blocks_camera() {
+        use crate::quad::Rect;
+        let mut state = UiState::default();
+        state.minimap_rect = Some(Rect::new(1400.0, 20.0, 175.0, 175.0));
+        assert!(try_native_wheel(&mut state, None, 1450.0, 50.0, true));
+        assert_eq!(state.minimap_zoom_delta, 1);
+        assert!(try_native_wheel(&mut state, None, 1450.0, 50.0, false));
+        assert_eq!(state.minimap_zoom_delta, 0);
+        // Outside the tile: camera keeps the notch.
+        assert!(!try_native_wheel(&mut state, None, 10.0, 10.0, true));
+        assert_eq!(state.minimap_zoom_delta, 0);
+    }
+
+    #[test]
     fn keybind_arm_and_set_use_list_offset() {
         use crate::snapshot::KeybindSnap;
         let mut snap = Snapshot::default();
@@ -3442,6 +3539,58 @@ mod action_drag_tests {
             }
         );
         assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn bag_item_on_empty_world_arms_destroy_confirm() {
+        let mut snap = snap_with_bar();
+        snap.bag = vec![BagSlot {
+            empty: false,
+            name: "Tough Jerky".into(),
+            quality: 1,
+            wire_bag: 255,
+            wire_slot: 23,
+            icon: Some("Interface\\Icons\\INV_Misc_Food_16".into()),
+            ..Default::default()
+        }];
+        let mut state = UiState::default();
+        state.drag = Some(DragPayload::Bag { page: 0, index: 0 });
+        state.drag_icon = snap.bag[0].icon.clone();
+        assert_eq!(world_click_held(&mut state, &snap), Action::None);
+        let pending = state.pending_destroy.expect("destroy armed");
+        assert_eq!(pending.wire_bag, 255);
+        assert_eq!(pending.wire_slot, 23);
+        assert_eq!(pending.count, 0);
+        assert_eq!(pending.name, "Tough Jerky");
+        // Cursor stays held until Yes / No (classic DELETE_ITEM).
+        assert_eq!(state.drag, Some(DragPayload::Bag { page: 0, index: 0 }));
+    }
+
+    #[test]
+    fn spell_on_empty_world_clears_without_destroy() {
+        let snap = snap_with_bar();
+        let mut state = UiState::default();
+        state.drag = Some(DragPayload::Spell(133));
+        assert_eq!(world_click_held(&mut state, &snap), Action::None);
+        assert!(state.drag.is_none());
+        assert!(state.pending_destroy.is_none());
+    }
+
+    #[test]
+    fn right_click_empty_clears_held_bag_item() {
+        let mut state = UiState::default();
+        state.drag = Some(DragPayload::Bag { page: 0, index: 0 });
+        state.pending_destroy = Some(PendingDestroy {
+            wire_bag: 255,
+            wire_slot: 23,
+            count: 0,
+            name: "x".into(),
+            quality: 0,
+            icon: None,
+        });
+        assert_eq!(world_right_click_held(&mut state), Action::None);
+        assert!(state.drag.is_none());
+        assert!(state.pending_destroy.is_none());
     }
 }
 

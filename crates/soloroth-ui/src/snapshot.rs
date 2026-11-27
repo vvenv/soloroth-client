@@ -281,10 +281,17 @@ pub struct OptionsSnap {
 }
 
 /// One fly-to-bag icon frame (`t` from 0 at spawn to 1 at the bag).
+///
+/// One snap = one loot acquisition (one `ITEM_PUSH` / money notify), never one sprite per
+/// stack unit — `count` is only a badge when above 1.
 #[derive(Clone, Debug)]
 pub struct LootFxSnap {
     pub icon: String,
     pub quality: u8,
+    /// Stack size for the badge; `1` (or money) draws no digits.
+    pub count: u32,
+    /// Stable lane in `-n..n` so concurrent icons fan out instead of stacking on one arc.
+    pub lane: i8,
     pub t: f32,
 }
 
@@ -297,6 +304,9 @@ pub struct TargetOverheadSnap {
     pub y: f32,
     pub health: f32,
     pub health_max: f32,
+    /// Unit's reaction toward the player (`Reaction` scale: ≤1 hostile, 2–3
+    /// neutral, ≥4 friendly). Colours the bar like V-key nameplates.
+    pub reaction: u8,
 }
 
 /// Solo farm / grind top-bar status (from `[solo] farm=` chat + local tallies).
@@ -363,6 +373,18 @@ pub struct MapLandmarkSnap {
     pub v: f32,
     /// Cell index in `Interface\Minimap\POIIcons` (8×8).
     pub icon: u32,
+}
+
+/// Ghost corpse for map markers (`MSG_CORPSE_QUERY` display map + wow XY).
+/// Painted when its UV falls on the viewed sheet (stock `GetCorpseMapPosition` / `WorldMapCorpse`).
+#[derive(Clone, Debug, Default)]
+pub struct MapCorpseSnap {
+    /// Display map id (entrance map for an instance corpse).
+    pub map_id: u32,
+    pub x: f32,
+    pub y: f32,
+    /// Hover label (stock `CORPSE_RED`).
+    pub name: String,
 }
 
 /// Zone-map fog piece (`WorldMapOverlay.dbc`): bright art over the dark base tiles once any
@@ -525,6 +547,13 @@ pub enum ConfirmKind {
     PartyInvite,
     /// Innkeeper hearthstone bind (`CONFIRM_BINDER`).
     Binder,
+    /// Drop held bag/bank item on empty world (`DELETE_ITEM` / `DELETE_GOOD_ITEM`).
+    DestroyItem {
+        wire_bag: u8,
+        wire_slot: u8,
+        /// `0` = whole stack (classic `DeleteCursorItem`).
+        count: u8,
+    },
     DeathRelease,
     DeathResurrect,
     DeathRecover,
@@ -561,6 +590,19 @@ pub struct InspectSnap {
     pub equipment: Vec<EquipSlotSnap>,
 }
 
+/// One breath / fatigue / feign-death bar (`SMSG_START_MIRROR_TIMER`).
+#[derive(Clone, Debug, Default)]
+pub struct MirrorTimerSnap {
+    /// Wire kind: 0 fatigue, 1 breath, 2 feign death.
+    pub kind: u8,
+    /// Caption ("溺水", spell name, …).
+    pub caption: String,
+    /// Remaining / duration fill (1 = full breath).
+    pub frac: f32,
+    pub remaining_s: f32,
+    pub duration_s: f32,
+}
+
 /// Everything native UI needs this frame.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
@@ -590,6 +632,8 @@ pub struct Snapshot {
     pub cast_icon: Option<String>,
     /// True when the cast can be interrupted (tints the bar).
     pub cast_interruptible: bool,
+    /// Active mirror timers (breath / fatigue / feign death), kind order.
+    pub mirror_timers: Vec<MirrorTimerSnap>,
     pub actions: Vec<ActionSlot>,
     /// Flat backpack (page 0); kept for strip free/used counts.
     pub bag: Vec<BagSlot>,
@@ -669,6 +713,8 @@ pub struct Snapshot {
     pub map_player_zone: Option<usize>,
     /// `PLAYER_EXPLORED_ZONES` (64 dwords) — gates zone-map overlay fog.
     pub map_explored: Vec<u32>,
+    /// Corpse query point while dead/ghost; paint projects onto the viewed map when in range.
+    pub map_corpse: Option<MapCorpseSnap>,
     pub minimap_rect: Option<Rect>,
     pub options: OptionsSnap,
     pub keybinds: Vec<KeybindSnap>,

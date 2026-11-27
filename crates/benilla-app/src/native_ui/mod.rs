@@ -31,8 +31,8 @@ use crate::client_state::ClientState;
 use crate::cvars::Cvars;
 use crate::glue_session::roster::{IntroEyes, Roster};
 use crate::minimap::{
-    apply_default_mask, apply_square_mask, blips as minimap_blips, MinimapAssets, MinimapSlot,
-    MinimapWidget, MinimapZoom, SquareMinimapMask,
+    apply_default_mask, apply_square_mask, blips as minimap_blips, MinimapAssets, MinimapInside,
+    MinimapSlot, MinimapWidget, MinimapZoom, SquareMinimapMask,
 };
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::net::{CharPick, CharRequest, ClientCommand, Embodied, NetCommands, Objects, SelfGuid};
@@ -361,6 +361,9 @@ struct ActionSinks<'w> {
 
 impl ActionSinks<'_> {
     fn apply(&mut self, action: Action, selected: usize, state: &mut UiState) -> bool {
+        if self.apply_destroy_modal(&action, state) {
+            return false;
+        }
         if matches!(
             action,
             Action::GlueCreate | Action::GlueSyncCreate
@@ -461,6 +464,48 @@ impl ActionSinks<'_> {
             layout_prefs::save(&layout_prefs::LayoutPrefs::from_state(state));
         }
         quit
+    }
+
+    /// Native `DELETE_ITEM` accept / decline: send destroy or clear the cursor hold.
+    /// Returns true when the modal kind was destroy (caller skips the shared modal path).
+    fn apply_destroy_modal(&mut self, action: &Action, state: &mut UiState) -> bool {
+        let accept = match action {
+            Action::ModalAccept => true,
+            Action::ModalDecline => false,
+            _ => return false,
+        };
+        let Some(soloroth_ui::snapshot::ConfirmKind::DestroyItem {
+            wire_bag,
+            wire_slot,
+            count,
+        }) = self.frame_snap.0.modal.as_ref().map(|m| m.kind.clone())
+        else {
+            return false;
+        };
+        let name = state
+            .pending_destroy
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "物品".into());
+        if accept {
+            if let Some(c) = self.commands.as_ref() {
+                let _ = c.0.send(ClientCommand::DestroyItem {
+                    bag_index: wire_bag,
+                    slot: wire_slot,
+                    count,
+                });
+                self.log.push(format!("销毁：{name}"));
+            } else {
+                self.log.push("销毁失败：无网络".into());
+            }
+        } else {
+            self.log.push("取消销毁".into());
+        }
+        state.pending_destroy = None;
+        state.drag = None;
+        state.drag_icon = None;
+        state.content_drag = None;
+        true
     }
 }
 
@@ -862,6 +907,28 @@ fn seat_native_inspect(
     });
 }
 
+/// Persist a wheel zoom step through the live outdoor / indoor CVar (0..=5).
+fn apply_minimap_zoom_delta(
+    cvars: Option<&mut Cvars>,
+    zoom: &MinimapZoom,
+    inside: bool,
+    delta: i8,
+) {
+    let Some(cvars) = cvars else {
+        return;
+    };
+    let (cur, key) = if inside {
+        (zoom.inside, "minimapInsideZoom")
+    } else {
+        (zoom.outdoor, "minimapZoom")
+    };
+    // Same six levels as `Minimap:SetZoom` / `MINIMAP_ZOOM_LEVELS`.
+    let next = (cur as i32 + i32::from(delta)).clamp(0, 5) as u32;
+    if next != cur {
+        let _ = cvars.set(key, &next.to_string());
+    }
+}
+
 /// Park the Adapta-default minimap slot so [`crate::minimap::emit_minimap`] draws tiles.
 fn seat_native_minimap(
     mut widget: ResMut<MinimapWidget>,
@@ -995,6 +1062,41 @@ fn seed_glue_model_facing(script: &UiScript, state: &mut UiState) {
     } else {
         script.glue_select_cells().facing
     };
+}
+
+/// Native bag/bank drop-on-world destroy confirm (stock `DELETE_ITEM` / `DELETE_GOOD_ITEM`).
+fn fill_destroy_modal(snap: &mut soloroth_ui::snapshot::Snapshot, state: &UiState) {
+    if snap.modal.is_some() {
+        return;
+    }
+    let Some(p) = state.pending_destroy.as_ref() else {
+        return;
+    };
+    let name = if p.name.is_empty() {
+        "物品".to_string()
+    } else {
+        p.name.clone()
+    };
+    // Quality 3+ (rare) gets the stronger copy; solo UI skips the stock "type DELETE" edit box.
+    let body = if p.quality >= 3 {
+        format!("「{name}」是珍稀物品，销毁后无法恢复。确定要销毁吗？")
+    } else {
+        format!("确定要销毁「{name}」吗？")
+    };
+    snap.modal = Some(soloroth_ui::snapshot::ConfirmDialogSnap {
+        kind: soloroth_ui::snapshot::ConfirmKind::DestroyItem {
+            wire_bag: p.wire_bag,
+            wire_slot: p.wire_slot,
+            count: p.count,
+        },
+        title: "销毁物品".into(),
+        body,
+        ok: "销毁".into(),
+        cancel: Some("取消".into()),
+        alt: None,
+        icon: p.icon.clone(),
+        ok_enabled: true,
+    });
 }
 
 /// Mirror stock `GlueDialog` into the Adapta modal (paint is muted on the GlueXML frame).
@@ -1255,6 +1357,8 @@ struct TargetOverheadView<'w, 's> {
     globals: Query<'w, 's, &'static GlobalTransform>,
     mounts: Query<'w, 's, (), With<crate::entities::mount::MountChild>>,
     selection: Option<Res<'w, Selection>>,
+    /// Unit→player standing for the overhead bar colour (same scale as nameplates).
+    relations: crate::target::RelationWorld<'w, 's>,
 }
 
 /// Mouseover tip + target overhead projection (one system param for the paint budget).
@@ -1303,6 +1407,7 @@ fn native_paint(
         state.0.talent_tab,
         state.0.map_continent,
     );
+    fill_destroy_modal(&mut snap, &state.0);
     if mode == Mode::Glue && !snap.chars.is_empty() && state.0.glue_selected >= snap.chars.len() {
         state.0.glue_selected = snap.selected_char.min(snap.chars.len() - 1);
     }
@@ -1655,11 +1760,24 @@ fn fill_target_overhead(snap: &mut soloroth_ui::snapshot::Snapshot, view: &Targe
     else {
         return;
     };
+    // Same palette as V-key nameplates (`0x7cbaa0`): hostile red, neutral yellow, friendly green.
+    let reaction = {
+        let rel = view.relations.get();
+        match (sel.guid, view.relations.me()) {
+            (Some(guid), Some(me)) => view
+                .relations
+                .unit(guid)
+                .map(|u| rel.reaction(&u, &me))
+                .unwrap_or(benilla_formats::Reaction::Neutral as u8),
+            _ => benilla_formats::Reaction::Neutral as u8,
+        }
+    };
     snap.target_overhead = Some(soloroth_ui::snapshot::TargetOverheadSnap {
         x: screen.x,
         y: screen.y,
         health: snap.target.health,
         health_max: snap.target.health_max,
+        reaction,
     });
 }
 
@@ -2282,7 +2400,14 @@ fn native_pointer(
     mut click_consumed: ResMut<PlayerUiClickConsumed>,
     mut hover: ResMut<PlayerUiHover>,
     mut sinks: ActionSinks,
+    mm_zoom: Res<MinimapZoom>,
+    mm_inside: Res<MinimapInside>,
 ) {
+    // Wheel notches queued by `try_native_wheel` over the minimap tile.
+    if state.0.minimap_zoom_delta != 0 {
+        let delta = std::mem::take(&mut state.0.minimap_zoom_delta);
+        apply_minimap_zoom_delta(sinks.cvars.as_deref_mut(), &mm_zoom, mm_inside.0, delta);
+    }
     let Ok(win) = windows.single() else {
         return;
     };
@@ -2463,6 +2588,19 @@ fn native_pointer(
             }
         }
     }
+    // Stock DELETE_ITEM arms on release after CameraOrSelectOrMoveStop: arming on press
+    // painted the scrim under a still-held look bit, so the release cleared the latch
+    // without Stop and left the cursor hidden.
+    if buttons.just_released(MouseButton::Left)
+        && input::hit_test(&hits.0, pos.x, pos.y).is_none()
+        && (state.0.drag.is_some() || state.0.pending_destroy.is_some())
+    {
+        click_consumed.0 = true;
+        let action = input::world_click_held(&mut state.0, snap);
+        if sinks.apply(action, state.0.glue_selected, &mut state.0) {
+            exit.write(AppExit::Success);
+        }
+    }
     if buttons.just_pressed(MouseButton::Right) {
         if let Some(id) = input::hit_test(&hits.0, pos.x, pos.y) {
             let _ = input::raise_panel_at(&mut state.0, pos.x, pos.y);
@@ -2553,6 +2691,10 @@ fn native_pointer(
         } else if state.0.unit_menu.is_some() {
             state.0.unit_menu = None;
             click_consumed.0 = true;
+        } else if state.0.drag.is_some() || state.0.content_drag.is_some() {
+            // Right-click empty world clears the cursor without destroying.
+            click_consumed.0 = true;
+            let _ = input::world_right_click_held(&mut state.0);
         }
     }
 }

@@ -53,9 +53,11 @@ comes only after 30 s.
 ## How to check
 
 `diff -u <registry>/wgpu-hal-27.0.4/src/vulkan/instance.rs third_party/wgpu-hal/src/vulkan/instance.rs`
-shows the patch and nothing else; `diff -r` of the two trees shows only that file, the dropped
-`[[example]]` blocks in `Cargo.toml`, and the files not copied (`examples/`, `Cargo.lock`,
-`Cargo.toml.orig`, `.cargo_vcs_info.json`, `.cargo-ok`).
+shows the patch and nothing else; `diff -r` of the two trees shows that file, the dropped
+`[[example]]` blocks plus a `cfg_aliases` 0.2.1→0.2.2 bump in `Cargo.toml` (macro trailing-`;`
+future-incompat, [cfg_aliases#15](https://github.com/katharostech/cfg_aliases/pull/15)), and the
+files not copied (`examples/`, `Cargo.lock`, `Cargo.toml.orig`, `.cargo_vcs_info.json`,
+`.cargo-ok`).
 `video::tests::wgpu_hal_resolves_to_the_vendored_stall_patch` checks the lock resolves wgpu-hal to
 this path, at the lock's version, with the hunks present.
 

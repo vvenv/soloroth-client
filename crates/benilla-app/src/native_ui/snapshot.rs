@@ -15,7 +15,8 @@ use soloroth_ui::snapshot::{
     AchSnap, ActionSlot, AuraSnap, BagPage, BagSlot, CharRow, CharStatsSnap, ConfirmDialogSnap,
     ConfirmKind, CraftDifficulty, CraftRow, DungeonBossSnap, DungeonSnap, EquipSlotSnap, FarmSnap,
     GossipOptionSnap, InspectSnap, ItemRow, KeybindSnap, LogLine, MapContinentSheetSnap,
-    MapLandmarkSnap, MapOverlaySnap, MapPlaceSnap, MapZoneSnap, OptionsSnap, SkillSnap, Snapshot,
+    MapCorpseSnap, MapLandmarkSnap, MapOverlaySnap, MapPlaceSnap, MapZoneSnap, OptionsSnap, SkillSnap,
+    Snapshot,
     SpellTabSnap, TalentNodeSnap, TalentTabSnap, TrackButtonSnap, UnitSnap,
 };
 use soloroth_ui::Mode;
@@ -60,6 +61,7 @@ use super::{
     loot_fx::NativeLootFx, AchievementUiState, DungeonProgressSnap, NativeAchToast, NativeFarm,
     NativeLog,
 };
+use crate::ui_mirror::MirrorTimers;
 
 /// Live world/glue facts for one paint.
 #[derive(SystemParam)]
@@ -100,6 +102,7 @@ pub(super) struct SnapSources<'w, 's> {
     pub dungeon: Res<'w, DungeonProgressSnap>,
     pub ach_toast: Res<'w, NativeAchToast>,
     pub loot_fx: Res<'w, NativeLootFx>,
+    pub mirror_timers: Res<'w, MirrorTimers>,
     pub world_map: Option<Res<'w, WorldMapCatalog>>,
     pub world_map_data: Option<Res<'w, WorldMapUiData>>,
     pub area_poi: Option<Res<'w, crate::area_poi::AreaPoiRes>>,
@@ -208,6 +211,16 @@ pub(super) fn build(
         snap.pos_z = wow[2];
     }
     fill_world_map(&mut snap, src, map_continent);
+    snap.map_corpse = src.death_net.as_ref().and_then(|d| {
+        let c = d.corpse.as_ref()?;
+        Some(MapCorpseSnap {
+            map_id: u32::try_from(c.display_map).unwrap_or(u32::MAX),
+            x: c.position[0],
+            y: c.position[1],
+            // Stock CORPSE_RED; Soloroth product UI is Chinese.
+            name: "尸体".into(),
+        })
+    });
 
     let me_guid = src.self_guid.0;
     let me_store = me_guid.and_then(|g| src.objects.store(g));
@@ -345,6 +358,17 @@ pub(super) fn build(
         snap.cast_elapsed = elapsed_ms / 1000.0;
         snap.cast_total = cast.duration_ms as f32 / 1000.0;
     }
+
+    // Breath / fatigue / feign: integrate off the wire; caption from spell or product label.
+    snap.mirror_timers = src.mirror_timers.snaps(|spell_id| {
+        (spell_id != 0)
+            .then(|| {
+                src.spells
+                    .as_ref()
+                    .and_then(|s| s.catalog.get(spell_id).map(|d| d.name.clone()))
+            })
+            .flatten()
+    });
 
     // Main 0..12 + BottomLeft 12..24 + BottomRight 24..36 (soloroth_ui::action_ui_to_wire).
     snap.actions = (0..soloroth_ui::state::id::ACTION_SLOT_COUNT)

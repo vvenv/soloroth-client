@@ -3,10 +3,10 @@
 /// 1×1 white path the host maps to a solid fill when no texture is set.
 pub const WHITE: &str = "Interface\\Buttons\\WHITE8X8";
 
-/// pfUI status-bar texture (installed under AddOns/soloroth).
+/// pfUI status-bar texture (Data/patch-M.MPQ → Interface\\AddOns\\soloroth\\img).
 pub const BAR_TEX: &str = "Interface\\AddOns\\soloroth\\img\\bar";
 
-/// Soft edge glow for optional panel shadow.
+/// Soft edge glow for optional panel shadow (same product media patch).
 pub const GLOW_TEX: &str = "Interface\\AddOns\\soloroth\\img\\glow2";
 
 /// Border RGB + alpha (Adapta appearance.border.color).
@@ -54,8 +54,26 @@ pub const SILVER: [f32; 4] = [0.78, 0.78, 0.81, 1.0];
 /// Copper coin text.
 pub const COPPER: [f32; 4] = [0.93, 0.65, 0.37, 1.0];
 
-/// Health bar.
+/// Health bar (friendly / self / Adapta unit frames).
 pub const HEALTH: [f32; 4] = [0.0, 0.8, 0.0, 1.0];
+
+/// Hostile overhead / nameplate HP (`0xcf60d0`).
+pub const HEALTH_HOSTILE: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
+/// Neutral overhead / nameplate HP (`0xcf60e8`).
+pub const HEALTH_NEUTRAL: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+
+/// Overhead HP fill from the unit's reaction toward the player (`0x7cbaa0`:
+/// ≤1 red, 2–3 yellow, ≥4 green). `rank` is the internal Reaction scale (1/3/4).
+pub fn reaction_health(rank: u8) -> [f32; 4] {
+    if rank <= 1 {
+        HEALTH_HOSTILE
+    } else if rank >= 4 {
+        HEALTH
+    } else {
+        HEALTH_NEUTRAL
+    }
+}
 
 /// Mana / power bar (default mana blue).
 pub const POWER: [f32; 4] = [0.0, 0.4, 1.0, 1.0];
@@ -163,6 +181,20 @@ pub const COMBAT_BORDER: [f32; 4] = [0.9, 0.2, 0.15, 1.0];
 
 /// Interruptible cast bar tint.
 pub const CAST_INTERRUPT: [f32; 4] = [0.9, 0.25, 0.2, 1.0];
+
+/// Mirror timer colours (`MirrorTimerColors` in stock FrameXML).
+pub const MIRROR_BREATH: [f32; 4] = [0.0, 0.5, 1.0, 1.0];
+pub const MIRROR_FATIGUE: [f32; 4] = [1.0, 0.9, 0.0, 1.0];
+pub const MIRROR_FEIGN: [f32; 4] = [1.0, 0.7, 0.0, 1.0];
+
+/// Fill colour for a mirror timer by wire kind (0 fatigue, 1 breath, 2 feign).
+pub fn mirror_timer_color(kind: u8) -> [f32; 4] {
+    match kind {
+        0 => MIRROR_FATIGUE,
+        1 => MIRROR_BREATH,
+        _ => MIRROR_FEIGN,
+    }
+}
 
 /// Prefix an icon leaf with `Interface\Icons\` when needed.
 pub fn icon(path: &str) -> String {

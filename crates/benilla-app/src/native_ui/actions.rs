@@ -287,7 +287,8 @@ pub(super) fn apply(
                         spell_id,
                         trade_count: Some(n),
                     });
-                    log.push(format!("制造法术 #{spell_id} ×{n}"));
+                    let name = craft_log_name(frame_snap, items, index, spell_id);
+                    log.push(format!("制造 {name} ×{n}"));
                 }
             }
         }
@@ -299,7 +300,8 @@ pub(super) fn apply(
                         spell_id,
                         trade_count: Some(n),
                     });
-                    log.push(format!("批量制造 #{spell_id} ×{n}"));
+                    let name = craft_log_name(frame_snap, items, index, spell_id);
+                    log.push(format!("批量制造 {name} ×{n}"));
                 }
             }
         }
@@ -1142,6 +1144,33 @@ fn handle_autoloot_slash(
     }
 }
 
+/// Label for craft / craft-all log lines: product item name when known, else recipe row name.
+fn craft_log_name(
+    frame_snap: Option<&Snapshot>,
+    items: Option<&crate::items::Items>,
+    index: u32,
+    spell_id: u32,
+) -> String {
+    let row = frame_snap.and_then(|s| s.craft.get(index as usize));
+    if let Some(row) = row {
+        if row.product_entry != 0 {
+            if let Some(name) = items
+                .and_then(|it| {
+                    it.template(row.product_entry, 0, crate::query_cache::Ask::Read)
+                })
+                .map(|t| t.name.as_str())
+                .filter(|n| !n.is_empty())
+            {
+                return name.to_string();
+            }
+        }
+        if !row.name.is_empty() {
+            return row.name.clone();
+        }
+    }
+    format!("#{spell_id}")
+}
+
 fn apply_modal(
     accept: bool,
     alt: bool,
@@ -1249,6 +1278,8 @@ fn apply_modal(
                 log.push("已取消设置炉石".into());
             }
         }
+        // Destroy confirm is applied in `ActionSinks` (needs `UiState` for pending + drag).
+        ConfirmKind::DestroyItem { .. } => {}
         ConfirmKind::DeathRelease => {
             // Native clicks never lend a script call host, so RepopMe()/UseSoulstone()
             // would raise NO_HOST and leave the blocking death modal stuck.

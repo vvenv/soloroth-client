@@ -416,10 +416,24 @@ pub(super) fn feed_ui_input(
                         // click-pick and camera orbit act on the press. A vendor row over terrain
                         // or an object is put down and the click goes on, to the ground click or
                         // the select (`0x492c90`, `0x492ce0`).
+                        // Native bag/bank hold mirrors that: destroy confirm arms on release
+                        // (`native_pointer`), so the press must mark eaten here — paint's hits
+                        // are one frame late.
                         if down
                             && *button == MouseButton::Left
                             && hover.0.is_none()
-                            && script.world_press_consumed()
+                            && !native_over
+                            && (script.world_press_consumed()
+                                || native.as_ref().is_some_and(|st| {
+                                    st.0.pending_destroy.is_some()
+                                        || matches!(
+                                            st.0.drag,
+                                            Some(soloroth_ui::state::DragPayload::Bag { .. })
+                                                | Some(soloroth_ui::state::DragPayload::Bank {
+                                                    ..
+                                                })
+                                        )
+                                }))
                         {
                             click_consumed.0 = true;
                         }

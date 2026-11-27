@@ -764,6 +764,8 @@ fn emit_minimap(
         // Body facing (same as the wire orientation); far-sight camera facing is FrameXML-only.
         if crate::run_mode::native_ui() && player.active {
             blips::emit_player_arrow(ctx, player.facing(), &mut quads);
+            // Stock corpse rim is Rotating-MinimapCorpseArrow Model child; native draws a chevron.
+            blips::emit_corpse_rim(ctx, statics.corpse.as_ref(), &mut quads);
         }
     }
     *blip_hover = hover;
@@ -929,19 +931,38 @@ fn feed_minimap_arrows(
     mut listed: Local<crate::ui_script::VmMemo<Option<Vec<blips::ArrowKey>>>>,
 ) {
     let corpse_point = vm.own().corpse;
+    let map_id = map.as_ref().map(|m| m.0);
+    // Native UI keeps a boot VM without FrameXML Minimap frames; the corpse landmark still feeds
+    // `emit_minimap` (in-range POIIcons cell 7 / out-of-range rim), so update it even when the
+    // script half of this feed has nothing to aim.
+    if let Some(map_id) = map_id {
+        // Same map only: a dungeon corpse's display coords are the entrance.
+        let dead = corpse_point
+            .filter(|cp| cp.display_map == map_id as i32)
+            .map(|cp| cp.position);
+        let named = statics.corpse.as_ref().map(|c| (c.pos, c.continent_id));
+        if dead.map(|p| (p, map_id)) != named {
+            let name = vm.run(|script| {
+                script
+                    .map(|s| {
+                        let t = s.global_text("CORPSE_RED");
+                        if t.is_empty() {
+                            "尸体".into()
+                        } else {
+                            t
+                        }
+                    })
+                    .unwrap_or_else(|| "尸体".into())
+            });
+            statics.corpse = dead.map(|p| blips::corpse_landmark(p, map_id, name));
+        }
+    } else {
+        statics.corpse = None;
+    }
     vm.run(|script| {
         let (Some(script), Some(assets), Some(map)) = (script, assets, map) else {
             return;
         };
-        // Same map only: a dungeon corpse's display coords are the entrance.
-        let dead = corpse_point
-            .filter(|cp| cp.display_map == map.0 as i32)
-            .map(|cp| cp.position);
-        let named = statics.corpse.as_ref().map(|c| (c.pos, c.continent_id));
-        if dead.map(|p| (p, map.0)) != named {
-            statics.corpse =
-                dead.map(|p| blips::corpse_landmark(p, map.0, script.global_text("CORPSE_RED")));
-        }
         // The selected quest's slot-0 blip, on the map the player is on as its setter takes it.
         let quest = script
             .quest_blip()

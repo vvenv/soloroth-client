@@ -111,6 +111,18 @@ pub struct MapMenu {
     pub uv: Option<(f32, f32)>,
 }
 
+/// Bag/bank item held for a destroy confirm (native `DELETE_ITEM` stand-in).
+#[derive(Clone, Debug)]
+pub struct PendingDestroy {
+    pub wire_bag: u8,
+    pub wire_slot: u8,
+    /// `0` = whole stack.
+    pub count: u8,
+    pub name: String,
+    pub quality: u8,
+    pub icon: Option<String>,
+}
+
 /// Open panels / modes.
 #[derive(Clone, Debug)]
 pub struct UiState {
@@ -170,6 +182,10 @@ pub struct UiState {
     pub atlas_line: Option<usize>,
     /// Minimap boss-progress chip expanded.
     pub dungeon_progress_open: bool,
+    /// Minimap tile rect painted this frame (wheel zoom; not a click hit).
+    pub minimap_rect: Option<crate::quad::Rect>,
+    /// Accumulated wheel notches over the minimap (+ = zoom in); host drains each frame.
+    pub minimap_zoom_delta: i8,
     pub bots_open: bool,
     pub farm_open: bool,
     pub teleport_open: bool,
@@ -252,6 +268,8 @@ pub struct UiState {
     pub drag: Option<DragPayload>,
     /// Icon path for the held [`Self::drag`] ghost under the cursor.
     pub drag_icon: Option<String>,
+    /// Destroy confirm armed by dropping a bag/bank item on empty world.
+    pub pending_destroy: Option<PendingDestroy>,
     /// Left-button content drag in progress (spell / bag / action).
     pub content_drag: Option<ContentDrag>,
     /// Latest pointer position (host updates each frame; ghost + drop use it).
@@ -569,6 +587,8 @@ impl Default for UiState {
             atlas_key: String::new(),
             atlas_line: None,
             dungeon_progress_open: false,
+            minimap_rect: None,
+            minimap_zoom_delta: 0,
             bots_open: false,
             farm_open: false,
             teleport_open: false,
@@ -619,6 +639,7 @@ impl Default for UiState {
             keybind_listen: None,
             drag: None,
             drag_icon: None,
+            pending_destroy: None,
             content_drag: None,
             pointer: None,
             panel_drag: None,

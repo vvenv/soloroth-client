@@ -916,7 +916,10 @@ fn deactivate(sc: &mut Scene, guid: u64, script: Option<&UiScript>) {
     // three mirror timers stop (`0x5e9b55`); the leave-world sweep that follows (`0x5e9b5a`) has
     // no producer here.
     if sc.self_guid.0 == Some(guid) {
-        crate::ui_mirror::stop_all(&mut sc.field_notices);
+        crate::ui_mirror::stop_all(
+            &mut sc.field_notices,
+            sc.mirror_timers.as_deref_mut(),
+        );
     }
     // `CGUnit_C::Release` (`0x5fbb60`, after the player's roster legs, `0x5e9b61`): its plate
     // freed (`0x5fbba9`), then the selection's teardown (`0x5fbbe5`), unless a group row holds the
