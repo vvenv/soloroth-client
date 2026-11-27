@@ -75,6 +75,25 @@ pub fn reaction_health(rank: u8) -> [f32; 4] {
     }
 }
 
+/// Stock `FACTION_BAR_COLORS` (`ReputationFrame.lua:3`), indexed like Lua
+/// `UnitReaction` (1 hated … 8 exalted). Used by `GameTooltip_UnitColor` for NPC
+/// tip names — four hues: hated/hostile, unfriendly, neutral, friendly+.
+pub fn faction_bar_color(unit_reaction: u8) -> [f32; 4] {
+    match unit_reaction {
+        1 | 2 => [0.8, 0.3, 0.22, 1.0],
+        3 => [0.75, 0.27, 0.0, 1.0],
+        4 => [0.9, 0.7, 0.0, 1.0],
+        5..=8 => [0.0, 0.6, 0.1, 1.0],
+        _ => TEXT,
+    }
+}
+
+/// Leading `|cffRRGGBB` for tip lines (`panels::tip_line_style`).
+pub fn tip_rgb(c: [f32; 4]) -> String {
+    let b = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("|cff{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
+}
+
 /// Mana / power bar (default mana blue).
 pub const POWER: [f32; 4] = [0.0, 0.4, 1.0, 1.0];
 

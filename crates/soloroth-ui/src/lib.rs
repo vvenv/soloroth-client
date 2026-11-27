@@ -208,7 +208,7 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         return snap.loot.get(idx).and_then(item_row_tip);
     }
     if (phit::ITEM_RESULT.0..phit::ITEM_RESULT.0 + 32).contains(&id.0) {
-        let j = (id.0 - phit::ITEM_RESULT.0) as usize + state.list_offset;
+        let j = (id.0 - phit::ITEM_RESULT.0) as usize + crate::input::items_list_offset(state);
         let entry = *state.item_hits.get(j)?;
         let it = crate::product::items_catalog::get(entry)?;
         return Some(it.label().to_string());

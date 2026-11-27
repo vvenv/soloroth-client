@@ -331,7 +331,7 @@ fn page_panel(state: &mut UiState, key: &str, dir: i32) {
             }
         }
         "craft" => {
-            const STEP: usize = 12;
+            const STEP: usize = CRAFT_VISIBLE;
             if dir < 0 {
                 state.craft_offset = state.craft_offset.saturating_sub(STEP);
             } else {
@@ -940,8 +940,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         HitId(v) if (id::GOSSIP_BASE.0..id::GOSSIP_BASE.0 + 32).contains(&v) => {
             // Match paint's clamp — raw list_offset can overshoot after › on a short menu.
-            let max_off = snap.gossip.len().saturating_sub(16);
-            let off = state.list_offset.min(max_off);
+            let off = state.list_offset.min(page_max_offset(snap.gossip.len(), 16));
             Action::Gossip(v - id::GOSSIP_BASE.0 + off as u32)
         }
         HitId(v) if (id::BANK_BASE.0..id::BANK_BASE.0 + id::BANK_SLOT_COUNT).contains(&v) => {
@@ -995,7 +994,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             Action::None
         }
         HitId(v) if (phit::ITEM_RESULT.0..phit::ITEM_RESULT.0 + 32).contains(&v) => {
-            let i = (v - phit::ITEM_RESULT.0) as usize + state.list_offset;
+            let i = (v - phit::ITEM_RESULT.0) as usize + items_list_offset(state);
             item_add_at(state, i)
         }
         id if id == phit::DUNGEON_TAB_LIST => {
@@ -1131,6 +1130,19 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
 /// Spells painted in the spellbook grid (must match [`crate::panels`] paint: 6×2).
 pub const SPELLBOOK_VISIBLE: usize = 12;
 
+/// Start offset of the last discrete page (`0`, `vis`, `2*vis`, …).
+///
+/// Unlike `total.saturating_sub(vis)`, a short last page is **not** back-filled with
+/// rows from the previous page — that fill made paint show overlapping tails while
+/// hover/click still used the stepped offset (or a healed slide), so tips mismatched.
+pub fn page_max_offset(total: usize, vis: usize) -> usize {
+    if vis == 0 || total == 0 {
+        0
+    } else {
+        (total.saturating_sub(1) / vis) * vis
+    }
+}
+
 fn spell_tab_offset(state: &UiState, snap: &Snapshot) -> usize {
     let tab = state.spell_tab.min(snap.spell_tabs.len().saturating_sub(1));
     snap.spell_tabs.get(tab).map(|t| t.offset).unwrap_or(0)
@@ -1147,8 +1159,9 @@ pub fn spellbook_list_offset(state: &UiState, snap: &Snapshot) -> usize {
         .get(tab)
         .map(|t| t.count)
         .unwrap_or(snap.spells.len());
-    let max_off = slice_len.saturating_sub(SPELLBOOK_VISIBLE);
-    state.list_offset.min(max_off)
+    state
+        .list_offset
+        .min(page_max_offset(slice_len, SPELLBOOK_VISIBLE))
 }
 
 /// Visible rows in the merchant / loot / trainer two-column list (`panels::item_list`).
@@ -1158,8 +1171,9 @@ pub const NPC_ITEM_LIST_VISIBLE: usize = 12;
 /// must all use this. `list_offset` is shared with spellbook / items / …, so a leftover page
 /// from another window would otherwise miss the tip (and click the wrong row).
 pub fn npc_item_list_offset(state: &UiState, total: usize) -> usize {
-    let max_off = total.saturating_sub(NPC_ITEM_LIST_VISIBLE);
-    state.list_offset.min(max_off)
+    state
+        .list_offset
+        .min(page_max_offset(total, NPC_ITEM_LIST_VISIBLE))
 }
 
 /// Indices into `snap.craft` for the painted list (`craft_have_mats` drops short recipes).
@@ -1207,10 +1221,22 @@ pub fn craft_view_indices(craft: &[CraftRow], have_mats_only: bool) -> Vec<usize
     out
 }
 
+/// Craft / tradeskill rows painted per page (must match [`crate::panels`] craft list).
+pub const CRAFT_VISIBLE: usize = 12;
+
+/// Clamped craft page offset — paint, hover tip, and craft/create agree.
+pub fn craft_list_offset(state: &UiState, snap: &Snapshot) -> usize {
+    let total = craft_view_indices(&snap.craft, state.craft_have_mats).len();
+    state
+        .craft_offset
+        .min(page_max_offset(total, CRAFT_VISIBLE))
+}
+
 /// `snap.craft` index for a painted craft row (`visual` = hit slot 0..VIS).
 pub fn craft_snap_index(state: &UiState, snap: &Snapshot, visual: usize) -> Option<usize> {
     let view = craft_view_indices(&snap.craft, state.craft_have_mats);
-    view.get(state.craft_offset + visual).copied()
+    let off = craft_list_offset(state, snap);
+    view.get(off + visual).copied()
 }
 
 fn craft_row_at<'a>(state: &UiState, snap: &'a Snapshot, visual: usize) -> Option<&'a CraftRow> {
@@ -1714,8 +1740,24 @@ pub const KEYBIND_VISIBLE: usize = 12;
 
 /// Clamped page offset for the keybind list — paint, arm, and clear must agree.
 pub fn keybind_list_offset(state: &UiState, snap: &Snapshot) -> usize {
-    let max_off = snap.keybinds.len().saturating_sub(KEYBIND_VISIBLE);
-    state.list_offset.min(max_off)
+    state
+        .list_offset
+        .min(page_max_offset(snap.keybinds.len(), KEYBIND_VISIBLE))
+}
+
+/// Clamped page offset for the item-search list.
+pub fn items_list_offset(state: &UiState) -> usize {
+    state
+        .list_offset
+        .min(page_max_offset(state.item_hits.len(), crate::features::ITEMS_VISIBLE))
+}
+
+/// Clamped page offset for the teleport-search list.
+pub fn tele_list_offset(state: &UiState) -> usize {
+    const VIS: usize = 14;
+    state
+        .list_offset
+        .min(page_max_offset(state.tele_hits.len(), VIS))
 }
 
 /// Absolute row for a visible keybind hit (`KEYBIND_ROW_BASE + vis`).
@@ -1862,12 +1904,12 @@ fn party_select_action(party: &[crate::snapshot::UnitSnap], i: usize) -> Action 
 
 /// Left-click a search row → `.additem` ×1.
 pub fn click_item_result(state: &mut UiState, row: usize, _shift: bool) -> Action {
-    item_add_at(state, state.list_offset + row)
+    item_add_at(state, items_list_offset(state) + row)
 }
 
 /// Right-click a search row → favourite toggle.
 pub fn right_click_item_result(state: &mut UiState, row: usize) -> Action {
-    let i = state.list_offset + row;
+    let i = items_list_offset(state) + row;
     let Some(&entry) = state.item_hits.get(i) else {
         return Action::None;
     };
@@ -2078,12 +2120,12 @@ pub fn right_click_hit(
 
 /// Left-click a teleport search row (`shift` → `.go xyz`).
 pub fn click_tele_result(state: &mut UiState, row: usize, shift: bool) -> Action {
-    tele_travel_at(state, state.list_offset + row, shift)
+    tele_travel_at(state, tele_list_offset(state) + row, shift)
 }
 
 /// Right-click a teleport search row → favourite toggle.
 pub fn right_click_tele_result(state: &mut UiState, row: usize) -> Action {
-    let i = state.list_offset + row;
+    let i = tele_list_offset(state) + row;
     let Some(&idx) = state.tele_hits.get(i) else {
         return Action::None;
     };
@@ -2120,7 +2162,9 @@ pub(crate) fn ach_row_id_at(state: &UiState, snap: &Snapshot, vis: usize) -> Opt
         .iter()
         .filter(|a| ach_matches_cat_input(a.category, state.ach_cat))
         .collect();
-    let off = state.list_offset;
+    let off = state
+        .list_offset
+        .min(page_max_offset(rows.len(), crate::features::ACH_LIST_VISIBLE));
     rows.get(off + vis).map(|a| a.id)
 }
 
@@ -3089,6 +3133,54 @@ mod action_drag_tests {
                 wire_slot: None,
             }
         );
+    }
+
+    #[test]
+    fn page_max_offset_keeps_partial_last_page() {
+        // 15 rows / 12 visible: last page starts at 12 (3 rows), not at 3
+        // (which would back-fill nine rows from page 0).
+        assert_eq!(page_max_offset(15, 12), 12);
+        assert_eq!(page_max_offset(12, 12), 0);
+        assert_eq!(page_max_offset(24, 12), 12);
+        assert_eq!(page_max_offset(25, 12), 24);
+        assert_eq!(page_max_offset(0, 12), 0);
+        assert_eq!(page_max_offset(5, 12), 0);
+    }
+
+    #[test]
+    fn npc_last_page_offset_is_page_aligned() {
+        let mut state = UiState::default();
+        state.list_offset = NPC_ITEM_LIST_VISIBLE; // › from a full first page
+        // 15 merchant rows → last page is indices 12..14, not a slide to 3..14.
+        assert_eq!(npc_item_list_offset(&state, 15), 12);
+        assert_eq!(
+            npc_item_list_offset(&state, 15) + 0,
+            12,
+            "hover slot 0 on last page is the first leftover row"
+        );
+        // Stale overshoot from another panel still clamps to the last page start.
+        state.list_offset = 99;
+        assert_eq!(npc_item_list_offset(&state, 15), 12);
+        assert_eq!(npc_item_list_offset(&state, 1), 0);
+    }
+
+    #[test]
+    fn craft_last_page_hover_matches_paint() {
+        use crate::snapshot::CraftRow;
+        let mut snap = Snapshot::default();
+        snap.craft = (0..15)
+            .map(|i| CraftRow {
+                name: format!("recipe-{i}"),
+                ..Default::default()
+            })
+            .collect();
+        let mut state = UiState::default();
+        state.craft_open = true;
+        state.craft_offset = CRAFT_VISIBLE;
+        assert_eq!(craft_list_offset(&state, &snap), 12);
+        assert_eq!(craft_snap_index(&state, &snap, 0), Some(12));
+        assert_eq!(craft_snap_index(&state, &snap, 2), Some(14));
+        assert_eq!(craft_snap_index(&state, &snap, 3), None);
     }
 
     #[test]

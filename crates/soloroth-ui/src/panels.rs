@@ -471,6 +471,16 @@ mod tip_tests {
         let (plain, color) = tip_line_style("拾取后绑定");
         assert_eq!(plain, "拾取后绑定");
         assert_eq!(color, None);
+
+        // Stock FACTION_BAR_COLORS[2] hostile → tip name prefix (hex round-trips).
+        let hostile = tokens::faction_bar_color(2);
+        let coded = format!("{}豺狼人", tokens::tip_rgb(hostile));
+        assert!(coded.starts_with("|cff"), "{coded}");
+        let (plain, color) = tip_line_style(&coded);
+        assert_eq!(plain, "豺狼人");
+        assert!(color.is_some());
+        assert_eq!(tokens::faction_bar_color(4), [0.9, 0.7, 0.0, 1.0]);
+        assert_eq!(tokens::faction_bar_color(5), [0.0, 0.6, 0.1, 1.0]);
     }
 
     #[test]
@@ -703,7 +713,7 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 }
 
 fn paint_craft(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
-    const VIS: usize = 12;
+    const VIS: usize = crate::input::CRAFT_VISIBLE;
     // Must match paint_craft_row / CRAFT_PREV·NEXT step in input.rs.
     const ROW_H: f32 = crate::chrome::list_row::H;
     const LIST_TOP: f32 = 40.0;
@@ -728,8 +738,7 @@ fn paint_craft(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 
     let view = crate::input::craft_view_indices(&snap.craft, state.craft_have_mats);
     let total = view.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.craft_offset.min(max_off);
+    let off = crate::input::craft_list_offset(state, snap);
     if state.craft_offset != off {
         state.craft_offset = off;
     }
@@ -1365,8 +1374,12 @@ fn paint_skills(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         );
         return;
     }
-    let max_off = snap.skills.len().saturating_sub(VIS);
-    let off = state.skills_offset.min(max_off);
+    let off = state
+        .skills_offset
+        .min(crate::input::page_max_offset(snap.skills.len(), VIS));
+    if state.skills_offset != off {
+        state.skills_offset = off;
+    }
     let mut y = list_y0;
     let mut last_cat = String::new();
     let mut shown = 0usize;
@@ -2777,6 +2790,9 @@ fn paint_keybinds(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let vis = crate::input::KEYBIND_VISIBLE;
     let rows = &snap.keybinds;
     let off = crate::input::keybind_list_offset(state, snap);
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
     let h = 48.0 + vis as f32 * ROW_H + 12.0;
     let r = panel_shell_size(
         frame,
@@ -2874,6 +2890,9 @@ fn item_list(
     let total = rows.len();
     // Same clamp as hover tip / click — shared list_offset can overshoot from another window.
     let off = crate::input::npc_item_list_offset(state, total);
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
     let rows_n = VIS.div_ceil(COLS);
     // Title + gap + painted rows (ROW_H-4 each, ROW_H pitch) + PAD bottom — match side inset.
     let list_h = (rows_n as f32 - 1.0).max(0.0) * ROW_H + (ROW_H - 4.0);
@@ -3035,10 +3054,11 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // Body sits a full PAD under the title strip (after_title's +4 was too tight for prose).
     const GREET_TOP: f32 = crate::chrome::PAD;
     let total = snap.gossip.len();
-    let max_off = total.saturating_sub(VIS);
     // Keep list_offset aligned with the painted page (leftover › from another panel
     // used to make every option click look up past the end and do nothing).
-    let off = state.list_offset.min(max_off);
+    let off = state
+        .list_offset
+        .min(crate::input::page_max_offset(total, VIS));
     if state.list_offset != off {
         state.list_offset = off;
     }

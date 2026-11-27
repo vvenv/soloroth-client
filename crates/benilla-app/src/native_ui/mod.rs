@@ -1481,7 +1481,13 @@ fn native_paint(
         // Blip probe text (herb / ore / party / landmark) when the cursor is on a minimap
         // dot — no FrameXML Minimap, so the Lua GameTooltip drive never runs.
         enrich_minimap_blip_tooltip(&mut snap, &state.0, &blip_hover, &src);
-        enrich_world_mouseover_tooltip(&mut snap, &state.0, &src, &enrich.mouseover);
+        enrich_world_mouseover_tooltip(
+            &mut snap,
+            &state.0,
+            &src,
+            &enrich.mouseover,
+            &enrich.overhead.relations,
+        );
         fill_target_overhead(&mut snap, &enrich.overhead);
         // Pointer is normally written after paint; seed it here so world / blip tips track the
         // cursor on the same frame (UI hit still comes from last frame's hover walk).
@@ -1786,6 +1792,7 @@ fn enrich_world_mouseover_tooltip(
     state: &UiState,
     src: &SnapSources,
     mouseover: &WorldMouseover,
+    relations: &crate::target::RelationWorld,
 ) {
     if state.hover.is_some() || snap.tooltip.is_some() {
         return;
@@ -1793,7 +1800,7 @@ fn enrich_world_mouseover_tooltip(
     let hovered = &*mouseover.hovered;
     let hovered_go = &*mouseover.hovered_go;
     if let Some((entity, guid)) = hovered.mouseover(hovered_go) {
-        if let Some(tip) = world_unit_tooltip(entity, guid, src, mouseover) {
+        if let Some(tip) = world_unit_tooltip(entity, guid, src, mouseover, relations) {
             snap.tooltip = Some(tip);
         }
         return;
@@ -1823,6 +1830,7 @@ fn world_unit_tooltip(
     guid: u64,
     src: &SnapSources,
     mouseover: &WorldMouseover,
+    relations: &crate::target::RelationWorld,
 ) -> Option<String> {
     let store = src.objects.store_of(entity)?;
     let ask = match src.commands.as_deref() {
@@ -1838,7 +1846,21 @@ fn world_unit_tooltip(
     let level = store.0.unit_level().unwrap_or(0);
     let is_player = benilla_protocol::guid::is_player(guid)
         || store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player);
-    let mut lines = vec![name];
+    // Stock `GameTooltip_UnitColor`: NPC names use `FACTION_BAR_COLORS[UnitReaction]`;
+    // players here follow product unit frames (class colour). Tip border stays gold.
+    let name_color = if is_player {
+        soloroth_ui::tokens::class_color(store.0.unit_class().unwrap_or(0).min(255) as u8)
+    } else {
+        let lua_reaction = match (relations.unit(guid), relations.me()) {
+            (Some(u), Some(me)) => relations.get().reaction(&u, &me).saturating_add(1),
+            _ => 4, // neutral yellow when relations are not ready
+        };
+        soloroth_ui::tokens::faction_bar_color(lua_reaction)
+    };
+    let mut lines = vec![format!(
+        "{}{name}",
+        soloroth_ui::tokens::tip_rgb(name_color)
+    )];
     let detail = if is_player {
         let level_text = if level == 0 {
             "??".to_string()

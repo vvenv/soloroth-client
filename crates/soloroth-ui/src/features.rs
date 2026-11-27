@@ -546,8 +546,12 @@ fn norm(v: f32, min: f32, max: f32) -> f32 {
 fn paint_dungeon(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const VIS: usize = 14;
     let total = product::DUNGEONS.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
+    let off = state
+        .list_offset
+        .min(crate::input::page_max_offset(total, VIS));
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
     let r = shell(
         frame,
         state,
@@ -671,8 +675,10 @@ fn dungeon_tint(lvl: u8, min: u8, max: u8) -> [f32; 4] {
 fn paint_tele(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const VIS: usize = 14;
     let total = state.tele_hits.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
+    let off = crate::input::tele_list_offset(state);
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
     let r = shell(frame, state, snap, "teleport", "传送", crate::chrome::width::XL, 520.0);
 
     let search_r = Rect::new(r.x + 12.0, r.y + 36.0, r.w - 100.0, 26.0);
@@ -861,8 +867,10 @@ fn paint_items(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const ICON_PAD: f32 = crate::chrome::list_row::ICON_PAD;
     const TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
     let total = state.item_hits.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
+    let off = crate::input::items_list_offset(state);
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
     let r = shell(frame, state, snap, "items", "物品", crate::chrome::width::XL, 520.0);
 
     // Search · 清除 · ☐我能用 · ☐收藏 (filters sit after clear on the toolbar row).
@@ -1040,8 +1048,12 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         .filter(|(_, c)| snap.companion_known.contains(&c.spell_id))
         .collect();
     let total = list.len().max(1);
-    let max_off = list.len().saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
+    let off = state
+        .list_offset
+        .min(crate::input::page_max_offset(list.len(), VIS));
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
     let r = shell(
         frame,
         state,
@@ -1292,8 +1304,9 @@ fn paint_achievements(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         .filter(|a| ach_matches_cat(a.category, state.ach_cat))
         .collect();
     let total = rows.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
+    let off = state
+        .list_offset
+        .min(crate::input::page_max_offset(total, VIS));
     if state.list_offset != off {
         state.list_offset = off;
     }
