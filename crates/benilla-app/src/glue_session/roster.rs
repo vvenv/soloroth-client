@@ -284,19 +284,32 @@ fn press_select(vm: StockVm, row: usize) {
 /// The run's own pick ([`RunPick`]): once the select screen stands with the roster loaded into it
 /// (`0x4724d0`), the row is selected ([`press_select`]) or pressed into the
 /// world through the screen's Enter World ([`press_enter_world`]), never sent past it.
+///
+/// Deviation: with Soloroth native UI, stock `CharacterSelect` is muted (must not paint under the
+/// Rust layer), so there is no visible frame to click — [`send_pick`] enters directly.
 pub(crate) fn enter_run_pick(
-    roster: Res<Roster>,
+    mut roster: ResMut<Roster>,
     mut run_pick: ResMut<RunPick>,
     stock: StockGlueProbe,
+    pick: Res<CharPick>,
+    eyes: IntroEyes,
 ) {
     let Some((guid, act)) = run_pick.0 else {
         return;
     };
-    let Some(vm) = Some(stock.vm()).filter(|vm| vm.frame_visible("CharacterSelect")) else {
-        return;
-    };
     let Some(row) = roster.chars.iter().position(|c| c.guid == guid) else {
         run_pick.0 = None;
+        return;
+    };
+    if crate::run_mode::native_ui() {
+        run_pick.0 = None;
+        match act {
+            PickAct::Select => {}
+            PickAct::Enter => send_pick(&mut roster, &pick, guid, &eyes),
+        }
+        return;
+    }
+    let Some(vm) = Some(stock.vm()).filter(|vm| vm.frame_visible("CharacterSelect")) else {
         return;
     };
     let loaded = vm.text(&format!("return (GetCharacterInfo({}))", row + 1));

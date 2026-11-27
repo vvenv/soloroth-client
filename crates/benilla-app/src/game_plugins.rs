@@ -62,6 +62,7 @@ use crate::ui_merchant::UiMerchantPlugin;
 use crate::ui_mirror::UiMirrorPlugin;
 use crate::ui_net::UiNetPlugin;
 use crate::ui_party::UiPartyPlugin;
+use crate::native_ui::NativeUiPlugin;
 use crate::ui_pass::PlayerUiPlugin;
 use crate::ui_pet::UiPetPlugin;
 use crate::ui_petition::UiPetitionPlugin;
@@ -150,6 +151,8 @@ impl PluginGroup for GamePlugins {
             .add(PortraitPlugin)
             .add(TextInputPlugin)
             .add(UiScriptPlugin)
+            // Rust product UI (skips FrameXML when `WOW_NATIVE_UI` is on, the default).
+            .add(NativeUiPlugin)
             // Before CvarPlugin, so the resource exists when `load_config` applies the saved value.
             .add(crate::video::VideoPlugin)
             // A CVar knob too, so before CvarPlugin for the same reason.

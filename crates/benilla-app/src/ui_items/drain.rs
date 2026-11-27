@@ -5,13 +5,25 @@
 
 use bevy::prelude::*;
 
-use benilla_protocol::messages::BAG_PLAYER_INVENTORY;
+use benilla_protocol::messages::{BAG_PLAYER_INVENTORY, SLOT_BAG_FIRST, SLOT_PACK_FIRST};
 use benilla_ui::script::{ContainerUse, UiScript, UseArm, UseFork, EQUIPMENT_BAG};
 
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
-use super::{slot_guid, wire_pos};
+use super::{slot_guid, wire_pos, PACK_SLOTS};
 use crate::query_cache::Ask;
+
+/// Wire `(bag_index, slot)` → Lua `(bag, 0-based slot)` for the backpack and equipped bags.
+fn lua_from_wire(bag_index: u8, wire_slot: u8) -> Option<(i64, u8)> {
+    if bag_index == BAG_PLAYER_INVENTORY {
+        let pack = wire_slot.checked_sub(SLOT_PACK_FIRST)?;
+        (pack < PACK_SLOTS).then_some((0, pack))
+    } else if (SLOT_BAG_FIRST..SLOT_BAG_FIRST + 4).contains(&bag_index) {
+        (wire_slot < 36).then_some(((bag_index - SLOT_BAG_FIRST + 1) as i64, wire_slot))
+    } else {
+        None
+    }
+}
 
 /// The one auto-equip sender (`AutoEquipCursorItem`, `0x5e1480`, past its question): a projectile,
 /// as the VM decided by its cached record (`0x5e16ff`, `0x5e1704`), loads by its `ammo` entry
@@ -308,6 +320,145 @@ impl ScriptItemUse<'_, '_> {
             }
         }
         None
+    }
+
+    /// Native UI bag click: the same fork as `UseContainerItem` outside bank/repair, addressed by
+    /// wire `(bag_index, slot)` and the instance guid the panel showed. Equippable items
+    /// auto-equip (ammo by entry); everything else goes through [`super::send_item_use`] /
+    /// open / read. Returns whether anything was attempted for the log line.
+    pub(crate) fn use_wire_slot(
+        &mut self,
+        script: &mut UiScript,
+        bag_index: u8,
+        wire_slot: u8,
+        expected_guid: u64,
+        on_self: bool,
+    ) -> bool {
+        if expected_guid == 0 {
+            return false;
+        }
+        self.requirements.seat(script);
+        let Self {
+            self_q,
+            merchant,
+            item_text,
+            targeting,
+            ladder,
+            ui_errors,
+            gate,
+            ..
+        } = self;
+        let Some((lua_bag, slot0)) = lua_from_wire(bag_index, wire_slot) else {
+            debug!("ui_items: native use wire {bag_index}/{wire_slot} unmapped");
+            return false;
+        };
+        let still_there = self_q.iter().next().and_then(|store| {
+            slot_guid(&store.0, lua_bag, slot0, &ladder.objects)
+        }) == Some(expected_guid)
+            && ladder.objects.object(expected_guid).is_some();
+        if !still_there {
+            debug!(
+                "ui_items: native use wire {bag_index}/{wire_slot} no longer holds {expected_guid:#x}"
+            );
+            return false;
+        }
+        // Vendor open: sell the whole stack, as `UseContainerItem`'s sale arm.
+        if let Some(vendor) = merchant.vendor {
+            debug!("ui_items: native sell {expected_guid:#x} to vendor {vendor:#x}");
+            let _ = ladder.commands.0.send(ClientCommand::SellItem {
+                vendor,
+                item_guid: expected_guid,
+                count: 0,
+            });
+            return true;
+        }
+        let Some(obj) = ladder.objects.object(expected_guid) else {
+            return false;
+        };
+        let Some(entry) = obj.object_entry() else {
+            return false;
+        };
+        let Some(t) = ladder.items.template(entry, expected_guid, Ask::Read) else {
+            debug!("ui_items: native use {expected_guid:#x} — template not ready");
+            return false;
+        };
+        let inst_flags = obj.item_flags().unwrap_or(0);
+        let item_text_id = obj.item_text_id().unwrap_or(0);
+        let fork = use_fork(t, inst_flags, item_text_id);
+        let spell_index = t.use_spell_index().unwrap_or(0);
+        let use_spell = t.use_spell.map(|u| u.spell_id);
+        let start_quest = t.start_quest;
+        let page_text = t.page_text;
+        let is_charter = t.flags & benilla_protocol::messages::ITEM_FLAG_CHARTER != 0;
+        let ammo = (t.class == 6).then_some(entry); // ITEM_CLASS_PROJECTILE
+        match fork {
+            UseFork::Equip => {
+                debug!("ui_items: native autoequip wire {bag_index}/{wire_slot}");
+                send_auto_equip(&ladder.commands, bag_index, wire_slot, ammo);
+                true
+            }
+            UseFork::Unwrap | UseFork::Open => {
+                debug!(
+                    "ui_items: native open/unwrap {expected_guid:#x} wire {bag_index}/{wire_slot}"
+                );
+                let _ = ladder.commands.0.send(ClientCommand::OpenItem {
+                    bag_index,
+                    slot: wire_slot,
+                });
+                true
+            }
+            UseFork::WrapPaper => {
+                // Needs a cursor arm the native UI does not seat yet.
+                debug!("ui_items: native wrap paper {expected_guid:#x} — skipped (no cursor)");
+                false
+            }
+            UseFork::Read => {
+                if item_text.read_pages(expected_guid) {
+                    debug!("ui_items: native re-click closes book {expected_guid:#x}");
+                } else {
+                    debug!("ui_items: native read book {expected_guid:#x} (page {page_text})");
+                }
+                true
+            }
+            UseFork::Letter => {
+                if item_text.read_letter(expected_guid, item_text_id) {
+                    debug!("ui_items: native re-click closes letter {expected_guid:#x}");
+                } else {
+                    debug!(
+                        "ui_items: native read letter {expected_guid:#x} (text {item_text_id})"
+                    );
+                }
+                true
+            }
+            UseFork::Quest | UseFork::Plain => {
+                debug!(
+                    "ui_items: native use wire {bag_index}/{wire_slot} fork={fork:?}"
+                );
+                super::send_item_use(
+                    super::ItemUse {
+                        guid: Some(expected_guid),
+                        start_quest: if fork == UseFork::Quest {
+                            start_quest
+                        } else {
+                            0
+                        },
+                        bag_index,
+                        slot: wire_slot,
+                        entry,
+                        spell_index,
+                        use_spell,
+                        on_object: None,
+                        is_charter,
+                    },
+                    &targeting.context().selection_passed().self_bound(on_self),
+                    ladder,
+                    script,
+                    gate,
+                    false,
+                    ui_errors,
+                )
+            }
+        }
     }
 
     /// `ConfirmBindOnUse()` (`0x48d770`): the pending use re-issued through the cast ladder with

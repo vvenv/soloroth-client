@@ -176,7 +176,12 @@ pub(crate) fn answer_glue(
             }
             GlueLogin::Disconnect => {
                 close_logon(&attempt.abandon, &mut attempt.intent, realm.as_deref());
-                if *state.get() == ClientState::CharSelect {
+                // Deviation: `$WOW_NO_LOGIN_UI` — char-select Back quits instead of returning to
+                // AccountLogin, because Soloroth has no in-client login page.
+                if crate::run_mode::no_login_ui() {
+                    info!("login: Disconnect with WOW_NO_LOGIN_UI — QuitGame");
+                    commands.insert_resource(QuitArm(Some(time.elapsed_secs())));
+                } else if *state.get() == ClientState::CharSelect {
                     if let Some(pick) = pick.as_deref() {
                         let _ = pick.0.send(crate::net::CharRequest::Abandon);
                     }
@@ -318,6 +323,17 @@ pub(crate) fn drive_policy(
         if msg.session_over {
             // `DISCONNECTED_FROM_SERVER`: `GlueParent.lua` shows the login screen and the
             // `DISCONNECTED` dialog. The credentials go, so nothing takes the account back.
+            // Deviation: `$WOW_NO_LOGIN_UI` quits, because Soloroth has no login page to return to
+            // (the glue manager also arms QuitGame).
+            if crate::run_mode::no_login_ui() {
+                warn!(
+                    "login: {} — session over, quitting (WOW_NO_LOGIN_UI)",
+                    msg.reason
+                );
+                attempt.intent.clear();
+                exit.write(AppExit::Success);
+                continue;
+            }
             warn!(
                 "login: {} — session over, back to the login screen",
                 msg.reason

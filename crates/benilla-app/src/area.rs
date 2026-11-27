@@ -73,7 +73,7 @@ pub(crate) struct CommittedZone(pub(crate) Option<u32>);
 /// zone channels (`0x4948b7` → `0x494931`). Like the zone it outlives a reload and is cleared only
 /// at the session's end (`0x491180`); an empty name leaves it as it was (`0x49489a`).
 #[derive(Resource, Default)]
-pub(crate) struct CommittedZoneText(String);
+pub(crate) struct CommittedZoneText(pub(crate) String);
 
 /// The session's end, standing in for `ShutdownGame`'s zeroing of `0xb4e314` and `0xb4b404`
 /// (`0x491180`).

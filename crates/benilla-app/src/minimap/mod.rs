@@ -133,6 +133,10 @@ fn probe_minimap_widget(mut widget: ResMut<MinimapWidget>, windows: Query<&Windo
     });
 }
 
+/// Systems that fill the parked [`MinimapWidget`] (tiles / blips). Seat the slot before this set.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct MinimapEmit;
+
 /// This frame's `<Minimap>` slot, from `ui_script::extract::paint_script`; `None` when hidden.
 #[derive(Resource, Default)]
 pub(crate) struct MinimapWidget(pub(crate) Option<MinimapSlot>);
@@ -1005,11 +1009,12 @@ impl Plugin for MinimapPlugin {
                     // The headless probe's synthetic widget, ahead of the emit that reads it.
                     probe_minimap_widget
                         .in_set(UiQuadAppend)
-                        .before(emit_minimap),
+                        .before(MinimapEmit),
                     // Not in `LightingConsumeSet` though it reads `WowLighting`: at most one frame
                     // of late tint on a 140 px map, not worth a world API item.
                     emit_minimap
                         .in_set(UiQuadAppend)
+                        .in_set(MinimapEmit)
                         .before(crate::portrait::PaneComposite),
                     // After the emit that fills it, so the blit never samples a frame-old target.
                     composite::drive_composite.after(UiQuadAppend),

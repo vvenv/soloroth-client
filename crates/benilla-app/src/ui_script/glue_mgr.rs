@@ -743,11 +743,18 @@ impl GlueMgr {
     /// The tail `CancelPatchDownload` (`0x474710`) and `FailPatch` (`0x474ab0`) share: the logon
     /// cancelled (`0x5b3320`), the screen state 0 (`0x474ad0`, `0x474754`) and `SET_GLUE_SCREEN`
     /// `login` (`0x46b840`, `0x82e3e0`). The operation in flight goes with the state, as at a drop.
+    ///
+    /// Deviation: `$WOW_NO_LOGIN_UI` quits instead of seating AccountLogin, because Soloroth has
+    /// no in-client login page.
     fn return_to_login(&mut self) {
         self.login_out.push(GlueLogin::Abandon);
         self.state = ScreenState::Idle;
         self.op = Operation::default();
-        self.outbox.push(Outgoing::Screen("login"));
+        if crate::run_mode::no_login_ui() {
+            self.login_out.push(GlueLogin::Quit);
+        } else {
+            self.outbox.push(Outgoing::Screen("login"));
+        }
     }
 
     /// `DisconnectFromServer` (`0x46d340`): with the world link up, its flag goes down in the call
@@ -1534,10 +1541,16 @@ impl GlueMgr {
             self.login_out.push(GlueLogin::CancelWorld);
         }
         if status == STATUS_AUTH_FAILED {
-            self.outbox.push(Outgoing::ScreenFrom {
-                current: "charselect",
-                name: "login",
-            });
+            // Deviation: `$WOW_NO_LOGIN_UI` quits instead of `SET_GLUE_SCREEN("login")`, because
+            // Soloroth has no AccountLogin page to return to.
+            if crate::run_mode::no_login_ui() {
+                self.login_out.push(GlueLogin::Quit);
+            } else {
+                self.outbox.push(Outgoing::ScreenFrom {
+                    current: "charselect",
+                    name: "login",
+                });
+            }
             return;
         }
         self.outbox.push(Outgoing::Teardown);
@@ -1660,6 +1673,13 @@ impl GlueMgr {
         let was_connect = self.state == ScreenState::Connect;
         self.state = ScreenState::Idle;
         let op = std::mem::take(&mut self.op);
+        // Deviation: `$WOW_NO_LOGIN_UI` quits on a lost session instead of
+        // `DISCONNECTED_FROM_SERVER` + AccountLogin (`GlueParent.lua`), because Soloroth has no
+        // in-client login page.
+        if crate::run_mode::no_login_ui() {
+            self.login_out.push(GlueLogin::Quit);
+            return;
+        }
         match op.text() {
             Some(text) if was_connect && !op.ok => self.open("OKAY", Some(text)),
             _ => self.outbox.push(Outgoing::Disconnected),

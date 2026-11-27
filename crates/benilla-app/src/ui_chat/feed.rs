@@ -1972,6 +1972,14 @@ fn fire_one(
                         tries,
                     })));
                 }
+                if crate::run_mode::native_ui()
+                    && (prefix == "SoloAch" || prefix == "SoloDun")
+                {
+                    windows.addon_tee.push_back((prefix.clone(), message.clone()));
+                    while windows.addon_tee.len() > 256 {
+                        windows.addon_tee.pop_front();
+                    }
+                }
                 fire_addon_message(
                     script,
                     prefix,

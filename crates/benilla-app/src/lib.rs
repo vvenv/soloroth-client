@@ -75,6 +75,7 @@ mod local_state;
 mod minimap;
 mod nameplates;
 mod names;
+mod native_ui;
 mod net;
 mod no_install;
 mod npc_text;

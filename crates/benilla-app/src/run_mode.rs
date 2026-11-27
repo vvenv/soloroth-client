@@ -46,6 +46,32 @@ pub(crate) fn env_login() -> bool {
         .all(|k| std::env::var_os(k).is_some())
 }
 
+/// Soloroth product: no AccountLogin screen. `$WOW_NO_LOGIN_UI` set (any value) means the boot
+/// skips `SET_GLUE_SCREEN("login")`, and a disconnect / return-to-login / char-select Back quits
+/// the process instead of showing the stock login page. Credentials come from the launcher /
+/// `login.env` via [`env_login`].
+///
+/// Deviation: the reference always seats AccountLogin and returns there on a lost session
+/// (`GlueParent.lua`), because Soloroth collects the account outside the client and never loads
+/// that page.
+pub(crate) fn no_login_ui() -> bool {
+    std::env::var_os("WOW_NO_LOGIN_UI").is_some()
+}
+
+/// Soloroth native (Rust) player UI — no FrameXML frames / AddOns for the product path.
+/// On unless `$WOW_NATIVE_UI=0`. Set `WOW_NATIVE_UI=0` to fall back to stock FrameXML + AddOns.
+///
+/// Deviation: the reference always loads FrameXML; Soloroth paints HUD/panels/glue in Rust.
+/// Stock `Bindings.xml` still seats on world entry so movement/look keys keep working.
+pub(crate) fn native_ui() -> bool {
+    match std::env::var("WOW_NATIVE_UI") {
+        Ok(v) if v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") => {
+            false
+        }
+        _ => true,
+    }
+}
+
 /// The PIN an unattended run answers the keypad with, in place of a key press: `$WOW_PIN`, the
 /// digits, or `$WOW_PIN_TOTP`, a base32 secret whose current RFC 6238 code is the PIN, the scheme
 /// vmangos verifies (`AuthSocket.cpp:720`). Both set is an error, never a pick. An empty value is
@@ -420,6 +446,20 @@ mod tests {
             assert!(unattended(), "{key} declares the run driverless");
         }
         assert!(!unattended(), "and each guard puts it back");
+    }
+
+    #[test]
+    fn no_login_ui_is_an_explicit_product_flag() {
+        use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+        let _lock = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        {
+            let _g = EnvGuard::unset("WOW_NO_LOGIN_UI");
+            assert!(!no_login_ui());
+        }
+        let _g = EnvGuard::set("WOW_NO_LOGIN_UI", "1");
+        assert!(no_login_ui());
     }
 
     #[test]

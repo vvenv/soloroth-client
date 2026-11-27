@@ -318,6 +318,15 @@ pub(crate) struct ActionStateMemory {
 }
 
 impl ActionStateMemory {
+    /// Native HUD: `IsUsableAction` / `IsUsableSpell` pair for a 1-based Lua action id.
+    pub(crate) fn usable_pair(&self, lua_action: u32) -> (bool, bool) {
+        if self.cache.pairs.contains_key(&lua_action) {
+            self.cache.pair(lua_action)
+        } else {
+            (true, false)
+        }
+    }
+
     /// `ResetActionBarState 0x4e4f50`'s zeroing of the usable and no-power flags and the counts,
     /// at the game entry (`0x48f5a4`).
     pub(super) fn game_entry(&mut self) {

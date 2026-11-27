@@ -371,6 +371,97 @@ pub(crate) fn use_action(
     with_bags(p, script, |p, script| press_slot(p, script, press))
 }
 
+/// Native UI main-bar press (digit / click): spells cast, items use/equip, macros run.
+/// Returns `true` when the attack slot was pressed (native UI drains [`AttackPress`] next).
+pub(crate) fn native_press_slot(p: &mut ActionPress, script: Option<&mut UiScript>, slot: u32) -> bool {
+    let Ok(s) = u8::try_from(slot) else {
+        return false;
+    };
+    let Some(btn) = p.slots.buttons.get(&s).copied() else {
+        return false;
+    };
+    match btn.kind {
+        ACTION_KIND_SPELL if btn.action == SPELL_ATTACK => {
+            return true;
+        }
+        ACTION_KIND_SPELL if btn.action != 0 => {
+            p.ladder
+                .send_spell(btn.action, &p.targeting.context(), false);
+        }
+        ACTION_KIND_ITEM if btn.action != 0 => {
+            let Some(script) = script else {
+                return false;
+            };
+            native_press_item(p, script, btn.action);
+        }
+        kind => {
+            if let Some(id) = macro_slot_id(kind, btn.action) {
+                if let Some(script) = script {
+                    if !crate::ui_macro::run_macro(script, id) {
+                        debug!("ui_action: native macro {id} is empty");
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Native UI action-bar item: find a copy and either auto-equip or run [`crate::ui_items::send_item_use`],
+/// without the cursor / host dance `UseAction`'s equip arm needs.
+pub(crate) fn native_press_item(p: &mut ActionPress, script: &mut UiScript, entry: u32) {
+    let ActionPress {
+        targeting,
+        ui_errors,
+        ladder,
+        gate,
+        requirements,
+        ..
+    } = p;
+    let Some(store) = targeting.self_store.iter().next() else {
+        return;
+    };
+    let Some(template) = ladder.items.template(entry, 0, Ask::Read).cloned() else {
+        debug!("ui_action: native item {entry} has no template yet — skipped");
+        return;
+    };
+    let route = item_action_route(&template, |s| {
+        crate::ui_items::find_item(&store.0, &ladder.objects, entry, s)
+    });
+    match route {
+        ItemRoute::Nowhere => {
+            debug!("ui_action: native item {entry} is nowhere in the inventory — skipped");
+        }
+        ItemRoute::Equip((bag_index, slot0, _)) => {
+            let ammo = (template.class == 6).then_some(entry);
+            debug!("ui_action: native item {entry} auto-equip wire {bag_index}/{slot0}");
+            crate::ui_items::send_auto_equip(&ladder.commands, bag_index, slot0, ammo);
+        }
+        ItemRoute::Use((bag_index, slot0, guid)) => {
+            requirements.seat(script);
+            crate::ui_items::send_item_use(
+                crate::ui_items::ItemUse {
+                    guid: Some(guid),
+                    start_quest: template.start_quest,
+                    bag_index,
+                    slot: slot0,
+                    entry,
+                    spell_index: template.use_spell_index().unwrap_or(0),
+                    use_spell: template.use_spell.map(|u| u.spell_id),
+                    on_object: None,
+                    is_charter: template.flags & benilla_protocol::messages::ITEM_FLAG_CHARTER != 0,
+                },
+                &targeting.context(),
+                ladder,
+                script,
+                gate,
+                false,
+                ui_errors,
+            );
+        }
+    }
+}
+
 /// `AutoEquipCursorItem` (`0x5e18d5`) on whatever the cursor holds after the equip's set and the
 /// listeners it signalled, then the send: the second half of an item slot's equip
 /// ([`UseOutcome::Equip`]); `picked`, whether the set put the item on.

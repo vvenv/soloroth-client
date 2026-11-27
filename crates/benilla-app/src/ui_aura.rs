@@ -787,6 +787,48 @@ fn rebuild(
 /// The cache as `GetPlayerBuff` and its family read it. It carries no duration: the timers read
 /// the expiry array through the lent host ([`AuraLive`]), as the reference's reader does at the
 /// call (`0x4e4450`).
+/// Player buff rows for the native unit frame (no timer text).
+pub(crate) fn native_player_aura_snaps(
+    cache: &PlayerAuraCache,
+    spells: &crate::ui_action::Spells,
+) -> Vec<soloroth_ui::snapshot::AuraSnap> {
+    player_list(&cache.auras, Some(&spells.catalog), None)
+        .into_iter()
+        .map(aura_state_to_snap)
+        .collect()
+}
+
+/// Target / pet / party auras for native UI (descriptor slots, no player cache).
+pub(crate) fn native_unit_aura_snaps(
+    store: &crate::net::ObjectStore,
+    spells: &crate::ui_action::Spells,
+) -> Vec<soloroth_ui::snapshot::AuraSnap> {
+    let catalog = Some(&spells.catalog);
+    store
+        .0
+        .unit_auras()
+        .filter(|a| shown_in_aura_ui(catalog, a.spell_id))
+        .map(|a| {
+            let display = catalog.and_then(|c| c.get(a.spell_id));
+            soloroth_ui::snapshot::AuraSnap {
+                icon: display.and_then(|d| d.icon.clone()),
+                name: display.map(|d| d.name.clone()).unwrap_or_default(),
+                helpful: a.slot < UNIT_AURA_POSITIVE_SLOTS,
+                spell_id: a.spell_id,
+            }
+        })
+        .collect()
+}
+
+fn aura_state_to_snap(a: AuraState) -> soloroth_ui::snapshot::AuraSnap {
+    soloroth_ui::snapshot::AuraSnap {
+        icon: a.icon,
+        name: a.name.unwrap_or_default(),
+        helpful: a.helpful,
+        spell_id: a.spell_id,
+    }
+}
+
 fn player_list(
     cache: &[CachedAura],
     catalog: Option<&SpellCatalog>,

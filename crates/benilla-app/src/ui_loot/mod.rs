@@ -127,6 +127,44 @@ enum LootAction {
     },
 }
 
+/// One loot face for the Soloroth native panel (gaps already dropped).
+#[derive(Clone, Debug)]
+pub(crate) struct NativeLootFace {
+    pub name: String,
+    pub icon: Option<String>,
+    #[allow(dead_code)] // kept for richer loot rows later
+    pub money: bool,
+    #[allow(dead_code)]
+    pub wire_slot: u8,
+}
+
+/// What a native loot click should send (or arm a bind confirm for).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NativeLootTake {
+    Money,
+    Item {
+        wire_slot: u8,
+        item_id: u32,
+        /// 1-based display row for [`LootState::pending_bind_confirm`].
+        display_row: u32,
+    },
+}
+
+fn native_copper_label(copper: u32) -> String {
+    let g = copper / 10000;
+    let s = (copper / 100) % 100;
+    let c = copper % 100;
+    match (g, s, c) {
+        (0, 0, _) => format!("{c}铜"),
+        (0, _, 0) => format!("{s}银"),
+        (0, _, _) => format!("{s}银{c}铜"),
+        (_, 0, 0) => format!("{g}金"),
+        (_, _, 0) => format!("{g}金{s}银"),
+        (_, 0, _) => format!("{g}金{c}铜"),
+        _ => format!("{g}金{s}银{c}铜"),
+    }
+}
+
 /// The client's candidate array: 40 slots at `0xc4dc38`, bound-checked by the getter `0x61c660`.
 const MASTER_LOOT_CANDIDATE_SLOTS: usize = 40;
 /// A raid subgroup's block within it (`0x61c609`).
@@ -857,6 +895,98 @@ impl LootState {
     /// The open loot's guid; the chest lid watcher in [`crate::go_anim`] reads it too.
     pub(crate) fn source(&self) -> Option<u64> {
         self.window.source
+    }
+
+    /// Row waiting on a native / StaticPopup bind confirm (1-based display row).
+    pub(crate) fn pending_bind_confirm(&self) -> Option<u32> {
+        self.pending_bind_confirm
+    }
+
+    /// Arm a bind confirm without going through FrameXML (native loot click).
+    pub(crate) fn arm_pending_bind_confirm(&mut self, row: u32) {
+        self.pending_bind_confirm = Some(row);
+    }
+
+    /// Decline / dismiss the bind confirm (no packet).
+    pub(crate) fn clear_pending_bind_confirm(&mut self) {
+        self.pending_bind_confirm = None;
+    }
+
+    /// Native UI faces for the open window (0-based display order, gaps omitted).
+    pub(crate) fn native_rows(
+        &self,
+        items: &Items,
+        icons: Option<&ItemDisplays>,
+    ) -> Vec<NativeLootFace> {
+        let n = self.window.count();
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            match self.window.action_at((i + 1) as u32) {
+                Some(LootAction::Money) => {
+                    let copper = self.window.gold;
+                    out.push(NativeLootFace {
+                        name: native_copper_label(copper),
+                        icon: Some(coin_icon(copper).to_string()),
+                        money: true,
+                        wire_slot: 0,
+                    });
+                }
+                Some(LootAction::Item {
+                    wire_slot,
+                    display_id,
+                    item_id,
+                    ..
+                }) => {
+                    let name = items
+                        .template(item_id, 0, Ask::Read)
+                        .map(|t| t.name.clone())
+                        .unwrap_or_else(|| format!("物品 #{item_id}"));
+                    let icon = icons
+                        .and_then(|ic| ic.catalog.get(display_id))
+                        .and_then(|d| d.icon.clone());
+                    out.push(NativeLootFace {
+                        name,
+                        icon,
+                        money: false,
+                        wire_slot,
+                    });
+                }
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// Wire take for a 0-based native row index (same order as [`Self::native_rows`]).
+    pub(crate) fn native_take(&self, index_0based: u32) -> Option<NativeLootTake> {
+        let mut seen = 0u32;
+        let n = self.window.count();
+        for i in 0..n {
+            match self.window.action_at((i + 1) as u32) {
+                Some(LootAction::Money) => {
+                    if seen == index_0based {
+                        return Some(NativeLootTake::Money);
+                    }
+                    seen += 1;
+                }
+                Some(LootAction::Item {
+                    wire_slot,
+                    item_id,
+                    ..
+                }) => {
+                    if seen == index_0based {
+                        return Some(NativeLootTake::Item {
+                            wire_slot,
+                            item_id,
+                            display_row: (i + 1) as u32,
+                        });
+                    }
+                    seen += 1;
+                }
+                None => {}
+            }
+        }
+        None
     }
 
     /// `ClearLootRollState` (`0x5ebcf0`), from `SMSG_LOOT_ALL_PASSED` (`0x61b5dd`) and
@@ -1788,7 +1918,7 @@ pub(crate) fn seat_loot_steps(world: &mut World) {
 
 /// Whether a take must raise `LOOT_BIND_CONFIRM` first (`0x4c28f2`/`0x4c28fb`): bind on pickup
 /// and uncommon or better. An unresolved template answers false, as the reference's cache peek.
-fn bind_confirm_required(items: &Items, item_id: u32) -> bool {
+pub(crate) fn bind_confirm_required(items: &Items, item_id: u32) -> bool {
     items
         .template(item_id, 0, Ask::Read)
         .is_some_and(|t| t.bonding == BIND_WHEN_PICKED_UP && t.quality >= BIND_CONFIRM_MIN_QUALITY)

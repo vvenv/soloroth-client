@@ -17,6 +17,10 @@ pub(crate) struct ChatWindows {
     pub default_language: String,
     /// The `LoggingChat`/`LoggingCombat` files, teed in [`route`]; the resource of the same files.
     pub logs: super::logging::ChatLogFiles,
+    /// Composed lines for the native HUD message panel (`NativeLog` drains these).
+    pub native_tee: std::collections::VecDeque<String>,
+    /// Addon whispers for native UI (`SoloAch` / `SoloDun`); drained by [`crate::native_ui`].
+    pub addon_tee: std::collections::VecDeque<(String, String)>,
 }
 
 impl ChatWindows {
@@ -34,7 +38,7 @@ impl ChatWindows {
 /// row's sound are what is left.
 pub(crate) fn tee_shown_lines(
     mut hosted_vm: crate::script_calls::HostedVm,
-    windows: Res<ChatWindows>,
+    mut windows: ResMut<ChatWindows>,
     sounds: Res<crate::sound::MessageSounds>,
 ) {
     hosted_vm.run(|script| {
@@ -47,6 +51,12 @@ pub(crate) fn tee_shown_lines(
             }
             // A system line is composed verbatim (`ChatFrame.lua:1395`).
             windows.logs.record(false, &line);
+            if crate::run_mode::native_ui() {
+                windows.native_tee.push_back(line);
+                while windows.native_tee.len() > 40 {
+                    windows.native_tee.pop_front();
+                }
+            }
         }
     })
 }
@@ -68,6 +78,12 @@ pub(crate) fn route(
         script.lua().globals().get::<String>(key).ok()
     }) {
         windows.logs.record(kind.is_combat_log(), &line);
+        if crate::run_mode::native_ui() {
+            windows.native_tee.push_back(line);
+            while windows.native_tee.len() > 40 {
+                windows.native_tee.pop_front();
+            }
+        }
     }
     // A received whisper, type 6, triggers Replying to Tells ahead of its event (`0x49b0fb`-
     // `0x49b107`).

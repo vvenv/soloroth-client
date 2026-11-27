@@ -123,9 +123,10 @@ pub(crate) fn drain_chat_input_once(world: &mut World) {
         .run_system_once(input::drain_chat_input)
         .expect("the chat input drains");
 }
-/// Test-only: the quest log's rig tees the lines its timers show.
+/// Chat windows resource; native HUD drains `native_tee`.
+pub(crate) use frames::ChatWindows;
 #[cfg(test)]
-pub(crate) use frames::{tee_shown_lines, ChatWindows};
+pub(crate) use frames::tee_shown_lines;
 /// The per-character chat cache's restore, called from the world-entry UI load: its two events
 /// must precede the session's first chat line and `PLAYER_LOGIN`.
 pub(crate) use settings::restore_chat_looks;

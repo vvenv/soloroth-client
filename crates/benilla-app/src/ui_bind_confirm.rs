@@ -96,6 +96,14 @@ impl PendingEquips {
         self.slots.iter().flatten().count()
     }
 
+    /// First pending equip index + record (native modal fill).
+    pub(crate) fn first_pending(&self) -> Option<(u32, PendingEquip)> {
+        self.slots.iter().enumerate().find_map(|(i, rec)| {
+            let r = (*rec)?;
+            Some((u32::try_from(i).ok()?, r))
+        })
+    }
+
     /// The swaps parked on `entry`, by index, in the table's order (`0x5e1087`-`0x5e10ed`).
     /// `0x5e1020` matches on the element's entry field `+0x18`, which a question's record holds
     /// too (`0x5e0ee0`, beside the parked one's `0x5e0e1f`), so it replays and frees a standing

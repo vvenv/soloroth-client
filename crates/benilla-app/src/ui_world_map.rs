@@ -42,6 +42,13 @@ pub(crate) struct WorldMapUiData {
     direct: Vec<DirectAreaEntry>,
 }
 
+impl WorldMapUiData {
+    /// Continent wow map id at catalog index (native world-map panel).
+    pub(crate) fn continent_map_id(&self, index: usize) -> Option<u32> {
+        self.continents.get(index).map(|c| c.map_id)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ContinentEntry {
     map_id: u32,
@@ -310,20 +317,26 @@ pub(crate) struct WorldMapCatalog(pub(crate) Vec<WorldMapContinentView>);
 /// [`crate::ui_script::load_ingame_ui_on_world_entry`]: addons read `GetMapContinents` and
 /// `GetMapZones` at file scope (Astrolabe builds its zone table there), and the reference holds
 /// this DBC data from load.
-pub(crate) fn seed_world_map_catalog(world: &mut World, script: &mut UiScript) {
-    if !world.contains_resource::<WorldMapCatalog>() {
-        let Some((views, data)) = build_catalog_from_world(world) else {
-            return;
-        };
-        info!(
-            "world map: catalog — {} continents, {} zones, {} instance maps",
-            views.len(),
-            views.iter().map(|c| c.zones.len()).sum::<usize>(),
-            data.direct.len()
-        );
-        world.insert_resource(data);
-        world.insert_resource(WorldMapCatalog(views));
+/// Insert [`WorldMapCatalog`] / [`WorldMapUiData`] once (native UI or stock seed).
+pub(crate) fn seed_world_map_catalog_resource(world: &mut World) {
+    if world.contains_resource::<WorldMapCatalog>() {
+        return;
     }
+    let Some((views, data)) = build_catalog_from_world(world) else {
+        return;
+    };
+    info!(
+        "world map: catalog — {} continents, {} zones, {} instance maps",
+        views.len(),
+        views.iter().map(|c| c.zones.len()).sum::<usize>(),
+        data.direct.len()
+    );
+    world.insert_resource(data);
+    world.insert_resource(WorldMapCatalog(views));
+}
+
+pub(crate) fn seed_world_map_catalog(world: &mut World, script: &mut UiScript) {
+    seed_world_map_catalog_resource(world);
     let Some(catalog) = world.get_resource::<WorldMapCatalog>() else {
         return;
     };

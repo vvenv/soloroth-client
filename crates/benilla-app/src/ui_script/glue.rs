@@ -118,6 +118,32 @@ impl GlueScreen {
     }
 }
 
+/// Hide stock glue screens so they never paint under Soloroth's Rust char-select.
+/// Frames stay defined for the glue manager; stock `OnShow` still runs (char-select's
+/// `GetCharacterListUpdate` must fire), then the frame is hidden again so it does not draw.
+///
+/// Deviation: the reference paints GlueXML; Soloroth's product path uses `soloroth-ui`.
+pub(super) fn suppress_stock_glue_paint(script: &mut UiScript) {
+    let _ = script.eval::<i64>(
+        r#"
+local function mute(f)
+  if type(f) ~= "table" then return end
+  f:Hide()
+  local prev = f:GetScript("OnShow")
+  f:SetScript("OnShow", function()
+    if prev then prev() end
+    this:Hide()
+  end)
+end
+mute(AccountLogin)
+mute(CharacterSelect)
+mute(CharacterCreate)
+mute(RealmList)
+return 1
+"#,
+    );
+}
+
 /// Load the chain's `GlueXML.toc` into `script`, a glue VM, and fire `FRAMES_LOADED`: the glue
 /// builder's steps from the toc on (`0x46a9b3`, `0x46aa34`). Returns every failure; a loader error
 /// is tagged `"GlueXML/<file>: <error>"`, a handler that raised during the walk is one too. The

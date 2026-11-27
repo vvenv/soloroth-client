@@ -77,6 +77,12 @@ fn install_glue_vm(world: &mut World, screen: Option<&str>) -> bool {
         || super::glue::load_glue(&mut script),
     );
     super::glue::finish_glue_load_log(&mut script);
+    // Deviation: Soloroth native UI paints char-select in Rust. Stock GlueXML frames stay loaded
+    // for the glue manager / roster path, but must not draw under the native layer. Product
+    // hide-login is `WOW_NO_LOGIN_UI` (no patch-S / SoloGlueBoot).
+    if crate::run_mode::native_ui() {
+        super::glue::suppress_stock_glue_paint(&mut script);
+    }
     start_server_alert(world, &script);
     // What the glue carries across its rebuild, in place before the screen's `OnShow` reads it.
     super::glue_mgr::seat_glue_build(world, &mut script);
@@ -89,15 +95,24 @@ fn install_glue_vm(world: &mut World, screen: Option<&str>) -> bool {
     // `SetCurrentScreen`'s buffer is the client's (`[0xb41478]`) and outlives the Lua state: a
     // rebuild signals what it holds (`0x46b9a2`), and the screen's handler writes the same name.
     script.set_glue_screen_name(screen);
-    // And the screen (`0x46b848`).
-    within(
-        Origin::Allowed("ui_script::lifecycle::install_glue_vm"),
-        || super::glue::signal_glue_screen(&mut script, screen),
-    );
+    // Deviation: with `$WOW_NO_LOGIN_UI` the product never seats AccountLogin, because env auth
+    // runs against a blank glue root until character select (the reference always fires login).
+    let seat_login = screen != "login" || !crate::run_mode::no_login_ui();
+    if seat_login {
+        within(
+            Origin::Allowed("ui_script::lifecycle::install_glue_vm"),
+            || super::glue::signal_glue_screen(&mut script, screen),
+        );
+    }
     info!(
-        "ui_script: stock glue up in {:.0} ms on \"{}\" ({} load failure(s))",
+        "ui_script: stock glue up in {:.0} ms on \"{}\"{} ({} load failure(s))",
         start.elapsed().as_secs_f32() * 1000.0,
         screen,
+        if seat_login {
+            ""
+        } else {
+            " (WOW_NO_LOGIN_UI: login screen not seated)"
+        },
         failures.len()
     );
     // Up means the screen that asks for the roster exists: the stock files loaded far enough to
@@ -509,6 +524,26 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
     load_ingame_ui_seated(world, LoadSeat::Roster);
 }
 
+/// Stock key commands + account/character sets on the boot VM, without loading FrameXML frames.
+fn seat_native_keybinds(world: &mut World) {
+    let Some(mut script) = world.remove_non_send_resource::<UiScript>() else {
+        warn!("ui_script: native UI — no VM to seat keybinds on");
+        return;
+    };
+    crate::bindings::seed_bindings_for_vm(&mut script);
+    let failures = super::manifest::load_core_bindings(&script);
+    crate::bindings::register_binding_readers(world, &mut script);
+    world.insert_non_send_resource(script);
+    if failures.is_empty() {
+        info!("ui_script: native UI — stock Bindings.xml seated (no FrameXML)");
+    } else {
+        warn!(
+            "ui_script: native UI — keybind seat had {} failure(s)",
+            failures.len()
+        );
+    }
+}
+
 /// [`load_ingame_ui_on_world_entry`] under the `"player"` its edge has.
 fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
     // `UI_Init` zeroes the release timer (`0x490131`, `0x490137`), with or without a UI; its
@@ -518,8 +553,8 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
     // parked and uses the live one.
     unpark_glue_vm(world);
     if !ui_wanted(world) {
-        // A capture without the UI enters on a boot VM, since the glue VM's frames would paint
-        // the login screen over the world; a reload already holds one.
+        // Capture without UI: no FrameXML / AddOns. A glue VM would paint login/charselect over
+        // the world; fold it away.
         if world
             .get_non_send_resource::<UiScript>()
             .is_some_and(|s| s.vm_kind() == benilla_ui::script::VmKind::Glue)
@@ -527,6 +562,21 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
             crate::cvars::fold_dying_vm_cvars(world);
             install_boot_vm(world);
         }
+        return;
+    }
+    // Deviation: Soloroth native UI paints HUD/panels in Rust (no FrameXML frames). Still seat
+    // stock Bindings.xml + defaults so movement/look keys dispatch through the same engine path.
+    if crate::run_mode::native_ui() {
+        if world
+            .get_non_send_resource::<UiScript>()
+            .is_some_and(|s| s.vm_kind() == benilla_ui::script::VmKind::Glue)
+        {
+            crate::cvars::fold_dying_vm_cvars(world);
+            install_boot_vm(world);
+        }
+        seat_native_keybinds(world);
+        // Catalog for the native world-map panel (no FrameXML / script seed).
+        crate::ui_world_map::seed_world_map_catalog_resource(world);
         return;
     }
     mint_entry_vm(world);

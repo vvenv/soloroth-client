@@ -126,6 +126,11 @@ pub(crate) struct DeathLatches {
 }
 
 impl DeathLatches {
+    /// Whether the corpse is currently in reclaim range (native death modal).
+    pub(crate) fn corpse_in_range(&self) -> bool {
+        self.corpse_in_range
+    }
+
     /// The corpse-range latch set, as a ghost in range of its corpse left it.
     #[cfg(test)]
     pub(crate) fn latch_corpse_in_range_for_test(&mut self) {
