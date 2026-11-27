@@ -268,6 +268,34 @@ enum DotName {
     Known(String),
 }
 
+/// Black outline under player and party arrows.
+const ARROW_OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// Blue fill shared by the player arrow and party rim arrows (matches ObjectIcons cell 4).
+/// Soloroth keeps the player marker in the same palette as party blips; only the shape differs.
+const PARTY_ARROW_FILL: [f32; 4] = [0.25, 0.55, 1.0, 1.0];
+/// Player-arrow length against the 140.8-px basis. Tip-to-base matches the party
+/// dot diameter; a slender chevron keeps painted area near the blue blip.
+const PLAYER_ARROW_PX: f32 = PARTY_DOT_PX;
+/// Out-of-range party rim arrow: same span as the player arrow.
+const PARTY_RIM_ARROW_PX: f32 = PARTY_DOT_PX;
+
+/// Native-UI stand-in for the Minimap's player-arrow `Model` child: a filled chevron at the
+/// map centre, tip toward `facing` (WoW radians from north toward west, same as
+/// `CMinimap::SetPlayerFacing`). Same blue as party dots/rim arrows. Screen math: north is
+/// up (−Y), west is left (−X).
+pub(in crate::minimap) fn emit_player_arrow(ctx: &BlipCtx, facing: f32, quads: &mut UiQuads) {
+    let size = ctx.side * (PLAYER_ARROW_PX / BLIP_BASIS_PX);
+    push_facing_arrow(
+        quads,
+        ctx.center,
+        facing,
+        size,
+        with_alpha(ARROW_OUTLINE, ctx.alpha),
+        with_alpha(PARTY_ARROW_FILL, ctx.alpha),
+        ctx.z,
+    );
+}
+
 /// The party and pet dots, the in-range half of the party placement `0x6dad10`: blue cell 4 at
 /// 1.3× for each of the five [`group_records`] records within 0.8 of the radius
 /// (`0x4ed6b0`-`0x4ed7a7`), drawn last in the map's own layer (`0x4ed7b7`), under every arrow
@@ -275,6 +303,9 @@ enum DotName {
 /// `+0x10` is 0, `0x4ed740`): its dot in category 4 (`0x4eb2fa`-`0x4eb33c`), else its arrow frame
 /// (`0x4eb42d`-`0x4eb4a9`), whose name is the member's cache entry or the pet's unit name
 /// (`0x6daeee`-`0x6daf26`).
+///
+/// `draw_rim_arrows`: Soloroth native UI has no Minimap Model children, so out-of-range records
+/// draw a blue chevron on the 0.8 rim here; FrameXML leaves that to the arrow frames.
 #[allow(clippy::too_many_arguments)] // the shared blip inputs plus the hover out
 pub(in crate::minimap) fn emit_party_dots(
     ctx: &BlipCtx,
@@ -283,6 +314,7 @@ pub(in crate::minimap) fn emit_party_dots(
     unit_pos: &Query<&GlobalTransform, With<NetEntity>>,
     pet: Option<u64>,
     icons: &Handle<Image>,
+    draw_rim_arrows: bool,
     quads: &mut UiQuads,
     hover: &mut MinimapBlipHover,
 ) {
@@ -292,11 +324,21 @@ pub(in crate::minimap) fn emit_party_dots(
     {
         let d = ((x - ctx.wx).powi(2) + (y - ctx.wy).powi(2)).sqrt();
         let (rect, block) = if d / ctx.radius_yd > super::BLIP_EDGE_RATIO {
-            // Out of range: the arrow child draws it; only its frame is hit-tested here.
-            (
-                super::rim_arrow_rect(ctx, [x, y, 0.0]),
-                BlipBlock::GroupArrow,
-            )
+            let rect = super::rim_arrow_rect(ctx, [x, y, 0.0]);
+            if draw_rim_arrows {
+                let facing = super::bearing(ctx.wx, ctx.wy, x, y);
+                let size = ctx.side * (PARTY_RIM_ARROW_PX / BLIP_BASIS_PX);
+                push_facing_arrow(
+                    quads,
+                    rect.center(),
+                    facing,
+                    size,
+                    with_alpha(ARROW_OUTLINE, ctx.alpha),
+                    with_alpha(PARTY_ARROW_FILL, ctx.alpha),
+                    ctx.z,
+                );
+            }
+            (rect, BlipBlock::GroupArrow)
         } else {
             let rect = Rect::from_center_size(
                 ctx.center + ctx.offset([x, y, 0.0]),
@@ -318,12 +360,96 @@ pub(in crate::minimap) fn emit_party_dots(
     }
 }
 
+fn with_alpha(mut rgba: [f32; 4], alpha: f32) -> [f32; 4] {
+    rgba[3] *= alpha;
+    rgba
+}
+
+/// Filled slender chevron (black outline under blue face) pointing along WoW `facing`.
+/// Half-width ≈ 0.22·`size` so it reads like stock `MinimapArrow`, not a fat equilateral.
+fn push_facing_arrow(
+    quads: &mut UiQuads,
+    center: Vec2,
+    facing: f32,
+    size: f32,
+    outline: [f32; 4],
+    fill: [f32; 4],
+    z: u128,
+) {
+    // Tip toward facing: north (−screen Y) at 0, west (−screen X) at +π/2.
+    let tip_dir = Vec2::new(-facing.sin(), -facing.cos());
+    let perp = Vec2::new(-tip_dir.y, tip_dir.x);
+    let tri = |scale: f32| -> [Vec2; 4] {
+        let tip = center + tip_dir * size * 0.55 * scale;
+        let left = center - tip_dir * size * 0.45 * scale + perp * size * 0.22 * scale;
+        let right = center - tip_dir * size * 0.45 * scale - perp * size * 0.22 * scale;
+        // Degenerate quad → one triangle (fan shares the tip).
+        [tip, left, right, tip]
+    };
+    let bounds = Rect::from_center_size(center, Vec2::splat(size * 1.2));
+    quads.overlays.push(UiQuad {
+        rect: bounds,
+        z_key: z,
+        color: outline,
+        corners: Some(tri(1.12)),
+        ..default()
+    });
+    quads.overlays.push(UiQuad {
+        rect: bounds,
+        z_key: z,
+        color: fill,
+        corners: Some(tri(1.0)),
+        ..default()
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Creature type 7, Humanoid: a player's, by race (`ChrRaces.dbc` column 9).
     const CREATURE_TYPE_HUMANOID: u32 = 7;
+
+    /// Native player arrow: tip points north (−Y) at facing 0 and west (−X) at +π/2,
+    /// and its span stays near the party-dot size.
+    #[test]
+    fn the_player_arrow_tip_follows_wow_facing() {
+        let ctx = BlipCtx {
+            center: Vec2::new(100.0, 100.0),
+            side: BLIP_BASIS_PX,
+            px_per_yd: 1.0,
+            radius_yd: 100.0,
+            z: 0,
+            alpha: 1.0,
+            wx: 0.0,
+            wy: 0.0,
+            wz: 0.0,
+            cursor: None,
+        };
+        let tip = |facing: f32| {
+            let mut quads = UiQuads::default();
+            emit_player_arrow(&ctx, facing, &mut quads);
+            // Outline then fill; fill's first corner is the tip.
+            quads.overlays.last().unwrap().corners.unwrap()[0]
+        };
+        let north = tip(0.0);
+        assert!(
+            (north.x - 100.0).abs() < 1e-3 && north.y < 100.0,
+            "facing 0 → tip up: {north:?}"
+        );
+        let west = tip(std::f32::consts::FRAC_PI_2);
+        assert!(
+            west.x < 100.0 && (west.y - 100.0).abs() < 1e-3,
+            "facing +π/2 → tip left: {west:?}"
+        );
+        // Tip is 0.55·size from centre; size == PARTY_DOT_PX on the basis.
+        let tip_len = 100.0 - north.y;
+        assert!(
+            (tip_len - PARTY_DOT_PX * 0.55).abs() < 0.2,
+            "tip length {tip_len} should be 0.55·party ({})",
+            PARTY_DOT_PX * 0.55
+        );
+    }
 
     /// The first row is the control: an ordinary live creature still passes.
     #[test]
@@ -451,6 +577,7 @@ mod tests {
                             &q,
                             pet,
                             &Handle::default(),
+                            false,
                             &mut quads,
                             &mut MinimapBlipHover::default(),
                         );
@@ -549,6 +676,7 @@ mod tests {
                             &q,
                             Some(PET),
                             &Handle::default(),
+                            false,
                             &mut quads,
                             &mut hover,
                         );

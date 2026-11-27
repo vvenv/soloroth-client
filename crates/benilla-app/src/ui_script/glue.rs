@@ -118,15 +118,51 @@ impl GlueScreen {
     }
 }
 
-/// Hide stock glue screens so they never paint under Soloroth's Rust char-select.
-/// Frames stay defined for the glue manager; stock `OnShow` still runs (char-select's
-/// `GetCharacterListUpdate` must fire), then the frame is hidden again so it does not draw.
+/// Keep glue ModelFFX scenes for the 3-D booth, strip stock chrome so `soloroth-ui` owns the UI.
 ///
-/// Deviation: the reference paints GlueXML; Soloroth's product path uses `soloroth-ui`.
+/// AccountLogin / RealmList stay fully hidden. CharacterSelect / CharacterCreate stay shown so
+/// their ModelFFX children keep blitting the glue booth; every other child is hidden after
+/// stock `OnShow` (list update / create setup must still run).
+///
+/// GlueDialog / CharacterDeleteDialog / CharacterRenameDialog stay shown for the glue manager's
+/// status / confirm logic, but paint and mouse are muted — native UI mirrors them as Adapta
+/// modals (`ConfirmKind::GlueDialog`).
+///
+/// Deviation: the reference paints full GlueXML chrome; Soloroth's product path uses `soloroth-ui`.
 pub(super) fn suppress_stock_glue_paint(script: &mut UiScript) {
     let _ = script.eval::<i64>(
         r#"
-local function mute(f)
+local function is_model(f)
+  if type(f) ~= "table" or type(f.GetObjectType) ~= "function" then return false end
+  local t = f:GetObjectType()
+  return t == "ModelFFX" or t == "Model"
+end
+local function strip_chrome(frame)
+  if type(frame) ~= "table" or type(frame.GetChildren) ~= "function" then return end
+  local kids = { frame:GetChildren() }
+  for i = 1, table.getn(kids) do
+    local c = kids[i]
+    if is_model(c) then
+      c:Show()
+    else
+      -- Recurse first so a ModelFFX nested under chrome still shows, then hide the chrome.
+      strip_chrome(c)
+      if not is_model(c) then
+        local has_model = false
+        if type(c.GetChildren) == "function" then
+          local ck = { c:GetChildren() }
+          for j = 1, table.getn(ck) do
+            if is_model(ck[j]) then has_model = true break end
+          end
+        end
+        if not has_model then
+          c:Hide()
+        end
+      end
+    end
+  end
+end
+local function mute_login(f)
   if type(f) ~= "table" then return end
   f:Hide()
   local prev = f:GetScript("OnShow")
@@ -135,10 +171,62 @@ local function mute(f)
     this:Hide()
   end)
 end
-mute(AccountLogin)
-mute(CharacterSelect)
-mute(CharacterCreate)
-mute(RealmList)
+local function hide_non_model_regions(frame)
+  if type(frame) ~= "table" or type(frame.GetRegions) ~= "function" then return end
+  local regs = { frame:GetRegions() }
+  for i = 1, table.getn(regs) do
+    local r = regs[i]
+    if type(r) == "table" and type(r.GetObjectType) == "function" then
+      local t = r:GetObjectType()
+      if t ~= "ModelFFX" and t ~= "Model" then
+        if type(r.Hide) == "function" then r:Hide() end
+        if type(r.SetAlpha) == "function" then r:SetAlpha(0) end
+      end
+    end
+  end
+end
+local function mute_chrome_keep_booth(f)
+  if type(f) ~= "table" then return end
+  local prev = f:GetScript("OnShow")
+  f:SetScript("OnShow", function()
+    if prev then prev() end
+    strip_chrome(this)
+    hide_non_model_regions(this)
+    if type(this.EnableMouse) == "function" then
+      this:EnableMouse(nil)
+    end
+  end)
+  if f:IsShown() then
+    strip_chrome(f)
+    hide_non_model_regions(f)
+    if type(f.EnableMouse) == "function" then
+      f:EnableMouse(nil)
+    end
+  end
+end
+-- Keep IsShown for glue-manager status / delete / rename logic; native paints the dialog.
+local function mute_dialog_paint(f)
+  if type(f) ~= "table" then return end
+  local function silence(frame)
+    if type(frame.SetAlpha) == "function" then frame:SetAlpha(0) end
+    if type(frame.EnableMouse) == "function" then frame:EnableMouse(nil) end
+  end
+  local prev = f:GetScript("OnShow")
+  f:SetScript("OnShow", function()
+    if prev then prev() end
+    silence(this)
+  end)
+  if f:IsShown() then
+    silence(f)
+  end
+end
+mute_login(AccountLogin)
+mute_login(RealmList)
+mute_chrome_keep_booth(CharacterSelect)
+mute_chrome_keep_booth(CharacterCreate)
+mute_dialog_paint(GlueDialog)
+if CharacterDeleteDialog then mute_dialog_paint(CharacterDeleteDialog) end
+if CharacterRenameDialog then mute_dialog_paint(CharacterRenameDialog) end
 return 1
 "#,
     );

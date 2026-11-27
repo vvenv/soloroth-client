@@ -2,7 +2,7 @@
 
 use crate::quad::{Align, Frame, HitId, Rect};
 use crate::snapshot::Snapshot;
-use crate::state::{id, UiState};
+use crate::state::{id, UnitMenuKind, UiState};
 use crate::tokens;
 
 const Z_HUD: u32 = 100;
@@ -10,20 +10,62 @@ const Z_LOG: u32 = 80;
 const Z_BARS: u32 = 120;
 const Z_MM: u32 = 90;
 
+/// Content inset from screen edges for corner HUD (matches action-bar pad).
+pub const CORNER_PAD: f32 = 8.0;
+/// Backdrop border that expands outside corner-panel content (command strip).
+pub const CORNER_BORDER: f32 = 2.0;
+/// Black chrome drawn outside the minimap tile.
+pub const MINIMAP_CHROME: f32 = 3.0;
+
+/// Distance from screen edge to the visual outer of corner HUD panels
+/// (message log, command strip, minimap chrome).
+pub fn corner_outer_pad() -> f32 {
+    CORNER_PAD - CORNER_BORDER
+}
+
 /// Grid cell = screen_w / 128 (pfUI seat unit).
 fn cell(snap: &Snapshot) -> f32 {
     (snap.screen_w / 128.0).max(1.0)
 }
 
-pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+/// Solo/pfUI CENTER seat: `xpos`/`ypos` in cells (WoW y-up → screen y-down).
+fn center_seat(snap: &Snapshot, xpos: f32, ypos: f32, w_cells: f32, h_cells: f32) -> Rect {
+    let c = cell(snap);
+    let fw = w_cells * c;
+    let fh = h_cells * c;
+    let cx = snap.screen_w * 0.5 + xpos * c;
+    let cy = snap.screen_h * 0.5 - ypos * c;
+    Rect::new(cx - fw * 0.5, cy - fh * 0.5, fw, fh)
+}
+
+/// Adapta/Solo minimap tile: 14 cells, top-right; chrome outer matches
+/// [`corner_outer_pad`] (same edge distance as the bottom-corner panels).
+pub fn minimap_seat(screen_w: f32) -> Rect {
+    let c = (screen_w / 128.0).max(1.0);
+    let size = 14.0 * c;
+    let inset = corner_outer_pad() + MINIMAP_CHROME;
+    Rect::new(screen_w - size - inset, inset, size, size)
+}
+
+fn minimap_rect(snap: &Snapshot) -> Rect {
+    snap.minimap_rect.unwrap_or_else(|| minimap_seat(snap.screen_w))
+}
+
+pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    sync_unit_menu(state, snap);
+    target_overhead(frame, snap);
     unit_frames(frame, state, snap);
     farm_bar(frame, state, snap);
     ach_toast(frame, snap);
-    message_log(frame, snap);
-    let bar_bottom = action_bar(frame, state, snap);
-    xp_cast(frame, snap, bar_bottom);
+    message_log(frame, state, snap);
+    let bar_top = action_bar(frame, state, snap);
+    paint_chat_box(frame, state, snap, bar_top);
+    xp_cast(frame, snap, bar_top);
     minimap_chrome(frame, snap);
-    dungeon_progress_chip(frame, state, snap);
+    let mm_left_y = track_buttons(frame, state, snap);
+    dungeon_progress_chip(frame, state, snap, mm_left_y);
+    paint_unit_menu(frame, state, snap);
+    paint_loot_fx(frame, snap);
 
     if state.bags_open {
         paint_bags(frame, state, snap);
@@ -33,52 +75,207 @@ pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     }
 }
 
+/// Screen centre of the command-strip「背包」button (top-left slot).
+pub fn bags_button_center(screen_w: f32, screen_h: f32) -> (f32, f32) {
+    let (_face, _bw, slot, _gap) = action_metrics();
+    let inset = CORNER_BORDER;
+    let pad = CORNER_PAD;
+    let (outer_w, outer_h) = command_strip_outer();
+    let strip_w = outer_w - inset * 2.0;
+    let strip_h = outer_h - inset * 2.0;
+    let strip_x = screen_w - strip_w - pad;
+    let strip_y = screen_h - strip_h - pad;
+    let x0 = strip_x + inset;
+    let y0 = strip_y + inset;
+    (x0 + slot * 0.5, y0 + slot * 0.5)
+}
+
+/// Icons arcing from mid-screen into the bag button.
+fn paint_loot_fx(frame: &mut Frame, snap: &Snapshot) {
+    if snap.loot_fx.is_empty() {
+        return;
+    }
+    let (ex, ey) = bags_button_center(snap.screen_w, snap.screen_h);
+    let sx = snap.screen_w * 0.5;
+    let sy = snap.screen_h * 0.38;
+    const Z_FX: u32 = 420;
+    for (i, fx) in snap.loot_fx.iter().enumerate() {
+        let t = fx.t.clamp(0.0, 1.0);
+        // Ease-in toward the bag; slight upward arc.
+        let ease = t * t;
+        let arc = (1.0 - t) * t * 4.0 * (-40.0);
+        let x = sx + (ex - sx) * ease;
+        let y = sy + (ey - sy) * ease + arc;
+        let size = 36.0 * (1.0 - 0.55 * ease);
+        let alpha = 1.0 - ease.powf(1.4);
+        let r = Rect::new(x - size * 0.5, y - size * 0.5, size, size);
+        let border = tokens::quality_border(fx.quality);
+        frame.fill(
+            r.outset(2.0),
+            Z_FX + i as u32,
+            [border[0], border[1], border[2], alpha],
+        );
+        frame.textured(
+            r,
+            Z_FX + 1 + i as u32,
+            [1.0, 1.0, 1.0, alpha],
+            &tokens::icon(&fx.icon),
+            Some(tokens::ICON_CROP),
+        );
+    }
+}
+
+/// Icon under the cursor while a spell / bag / action is held (call after panels).
+pub fn paint_drag_ghost(frame: &mut Frame, state: &UiState) {
+    let Some(icon) = state.drag_icon.as_ref() else {
+        return;
+    };
+    if state.drag.is_none() {
+        return;
+    }
+    let Some((x, y)) = state.pointer else {
+        return;
+    };
+    let size = 28.0;
+    // Center on the pointer tip (finger / cursor hotspot), not offset SE of it.
+    let r = Rect::new(x - size * 0.5, y - size * 0.5, size, size);
+    let z = crate::state::Z_DRAG_GHOST;
+    frame.border_box(r, z, tokens::SLOT, tokens::HOVER);
+    frame.quads.push(crate::quad::Quad {
+        rect: r.inset(1.0),
+        z: z + 1,
+        color: [1.0, 1.0, 1.0, 0.92],
+        texture: Some(tokens::icon(icon)),
+        uv: Some(tokens::ICON_CROP),
+        text: None,
+    });
+}
+
+/// Drop the context menu if the target it named is gone / swapped.
+fn sync_unit_menu(state: &mut UiState, snap: &Snapshot) {
+    let Some(menu) = state.unit_menu.as_ref() else {
+        return;
+    };
+    if menu.kind == UnitMenuKind::Target
+        && (!snap.target.exists || snap.target.guid != menu.guid)
+    {
+        state.unit_menu = None;
+    }
+}
+
 fn ach_toast(frame: &mut Frame, snap: &Snapshot) {
     let Some(title) = snap.achievements.toasts.first() else {
         return;
     };
     let w = 360.0_f32.min(snap.screen_w - 40.0);
-    let r = Rect::new((snap.screen_w - w) * 0.5, 48.0, w, 44.0);
-    frame.border_box(r, 380, tokens::PANEL, [0.85, 0.7, 0.2, 1.0]);
-    frame.label(
-        Rect::new(r.x, r.y + 4.0, r.w, 16.0),
-        382,
+    let content = Rect::new((snap.screen_w - w) * 0.5, 48.0, w, 48.0);
+    frame.backdrop_shadow(content, 379, tokens::UF_BORDER);
+    frame.backdrop(content, 380, tokens::PANEL, tokens::HOVER, tokens::UF_BORDER);
+    let icon_r = Rect::new(content.x + 8.0, content.y + 8.0, 32.0, 32.0);
+    frame.border_box(icon_r, 381, tokens::SLOT, tokens::HOVER);
+    frame.quads.push(crate::quad::Quad {
+        rect: icon_r.inset(2.0),
+        z: 382,
+        color: [1.0, 1.0, 1.0, 1.0],
+        texture: Some(tokens::icon("INV_Misc_Ribbon_01")),
+        uv: Some(tokens::ICON_CROP),
+        text: None,
+    });
+    frame.label_outlined(
+        Rect::new(content.x + 48.0, content.y + 4.0, content.w - 56.0, 16.0),
+        383,
         "成就达成",
         11.0,
         tokens::TEXT_DIM,
-        Align::Center,
+        Align::Left,
     );
-    frame.label(
-        Rect::new(r.x + 8.0, r.y + 18.0, r.w - 16.0, 22.0),
-        382,
+    frame.label_outlined(
+        Rect::new(content.x + 48.0, content.y + 20.0, content.w - 56.0, 22.0),
+        383,
         title.clone(),
         15.0,
-        [1.0, 0.84, 0.0, 1.0],
-        Align::Center,
+        tokens::HOVER,
+        Align::Left,
     );
 }
 
+/// Left of the minimap: Find Herbs / Find Minerals. Active ones get a yellow inner border.
+/// Returns the Y just below the last painted button (for stacking the dungeon chip).
+fn track_buttons(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
+    let mm = minimap_rect(snap);
+    let size = 24.0;
+    let gap = 4.0;
+    let x = mm.x - size - 8.0;
+    let mut y = mm.y;
+    let entries = [
+        (&snap.track_herbs, id::TRACK_HERBS),
+        (&snap.track_minerals, id::TRACK_MINERALS),
+    ];
+    for (btn, hid) in entries {
+        if !btn.known {
+            continue;
+        }
+        let r = Rect::new(x, y, size, size);
+        let hover = state.hover == Some(hid);
+        let outer = if hover {
+            tokens::HOVER
+        } else {
+            tokens::BORDER
+        };
+        // Black (or gold-on-hover) outer ring.
+        frame.border_box_w(r, Z_MM + 10, tokens::SLOT, outer, 1.0);
+        let face = if btn.active {
+            // Yellow inner border marks the active tracking spell.
+            let ring = r.inset(1.0);
+            frame.border_box_w(ring, Z_MM + 11, tokens::SLOT, tokens::HOVER, 1.5);
+            ring.inset(1.5)
+        } else {
+            r.inset(1.0)
+        };
+        if let Some(icon) = &btn.icon {
+            frame.quads.push(crate::quad::Quad {
+                rect: face,
+                z: Z_MM + 13,
+                color: [1.0, 1.0, 1.0, 1.0],
+                texture: Some(tokens::icon(icon)),
+                uv: Some(tokens::ICON_CROP),
+                text: None,
+            });
+        }
+        frame.hits.push(crate::quad::Hit {
+            id: hid,
+            rect: r,
+            z: Z_MM + 14,
+        });
+        y += size + gap;
+    }
+    if y > mm.y {
+        y + 4.0
+    } else {
+        mm.y + 36.0
+    }
+}
+
 /// Left of the minimap: killed/total bosses while inside an instance.
-fn dungeon_progress_chip(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+fn dungeon_progress_chip(frame: &mut Frame, state: &UiState, snap: &Snapshot, y: f32) {
     if !snap.dungeon.active || snap.dungeon.bosses.is_empty() {
         return;
     }
-    let mm = snap
-        .minimap_rect
-        .unwrap_or(Rect::new(snap.screen_w - 160.0, 16.0, 140.0, 140.0));
+    let mm = minimap_rect(snap);
     let killed = snap.dungeon.bosses.iter().filter(|b| b.down).count();
     let total = snap.dungeon.bosses.len();
     let size = 28.0;
-    let r = Rect::new(mm.x - size - 8.0, mm.y + 36.0, size, size);
+    let r = Rect::new(mm.x - size - 8.0, y, size, size);
     let hid = crate::state::id::DUNGEON_PROGRESS;
     let hover = state.hover == Some(hid) || state.dungeon_progress_open;
-    frame.border_box(
-        r,
+    frame.backdrop(
+        r.inset(tokens::UF_BORDER),
         Z_MM + 10,
         tokens::PANEL,
         if hover { tokens::HOVER } else { tokens::BORDER },
+        tokens::UF_BORDER,
     );
-    frame.label(
+    frame.label_outlined(
         r,
         Z_MM + 11,
         format!("{killed}/{total}"),
@@ -95,8 +292,10 @@ fn dungeon_progress_chip(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         let list_w = 200.0;
         let list_h = (snap.dungeon.bosses.len() as f32 * 18.0 + 36.0).min(220.0);
         let lr = Rect::new(r.x - list_w - 6.0, r.y, list_w, list_h);
-        frame.border_box(lr, Z_MM + 20, tokens::PANEL, tokens::BORDER);
-        frame.label(
+        let content = lr.inset(tokens::UF_BORDER);
+        frame.backdrop_shadow(content, Z_MM + 19, tokens::UF_BORDER);
+        frame.backdrop(content, Z_MM + 20, tokens::PANEL, tokens::BORDER, tokens::UF_BORDER);
+        frame.label_outlined(
             Rect::new(lr.x + 6.0, lr.y + 4.0, lr.w - 12.0, 16.0),
             Z_MM + 21,
             format!("{} · 通关 {}", snap.dungeon.wing_name, snap.dungeon.clears),
@@ -117,11 +316,11 @@ fn dungeon_progress_chip(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             let color = if b.down {
                 tokens::TEXT_DIM
             } else if mark == ">>" {
-                [1.0, 0.84, 0.0, 1.0]
+                tokens::HOVER
             } else {
                 tokens::TEXT
             };
-            frame.label(
+            frame.label_outlined(
                 Rect::new(lr.x + 6.0, lr.y + 24.0 + i as f32 * 18.0, lr.w - 12.0, 16.0),
                 Z_MM + 21,
                 format!("{mark} {}. {}", i + 1, b.name),
@@ -133,11 +332,47 @@ fn dungeon_progress_chip(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     }
 }
 
+/// Compact Adapta HP strip hanging from the projected overhead point (no hit target).
+fn target_overhead(frame: &mut Frame, snap: &Snapshot) {
+    let Some(oh) = &snap.target_overhead else {
+        return;
+    };
+    if oh.health_max <= 0.0 {
+        return;
+    }
+    let c = cell(snap);
+    let w = (18.0 * c).clamp(120.0, 200.0);
+    let h = (1.6 * c).clamp(12.0, 18.0);
+    let r = Rect::new(oh.x - w * 0.5, oh.y, w, h);
+    let z = Z_HUD + 40;
+    let frac = (oh.health / oh.health_max).clamp(0.0, 1.0);
+    frame.backdrop(r, z, tokens::UNIT_BG, tokens::BORDER, tokens::UF_BORDER);
+    if frac > 0.0 {
+        frame.textured(
+            Rect::new(r.x, r.y, r.w * frac, r.h),
+            z + 2,
+            tokens::HEALTH,
+            tokens::BAR_TEX,
+            None,
+        );
+    }
+    frame.label_outlined(
+        r.inset(2.0),
+        z + 4,
+        format!("{:.0}/{:.0}", oh.health, oh.health_max),
+        (h * 0.7).clamp(9.0, 12.0),
+        tokens::TEXT,
+        Align::Center,
+    );
+}
+
 fn unit_frames(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
-    let uf = Rect::new(12.0, 12.0, 180.0, 42.0);
+    // Solo Adapta seats: player/target flanking screen center; party row under player.
+    let uf = center_seat(snap, -16.0, -15.0, 18.0, 2.8);
     unit_frame(
         frame,
         state,
+        snap,
         uf,
         Z_HUD,
         &snap.player,
@@ -146,10 +381,12 @@ fn unit_frames(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         id::AURA_BASE.0,
     );
     if snap.pet.exists {
+        let pet = center_seat(snap, 0.0, -14.0, 10.0, 2.0);
         unit_frame(
             frame,
             state,
-            Rect::new(12.0, uf.bottom() + 4.0, 150.0, 34.0),
+            snap,
+            pet,
             Z_HUD,
             &snap.pet,
             "Pet",
@@ -157,34 +394,58 @@ fn unit_frames(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             id::AURA_BASE.0 + 64,
         );
     }
-    let mut py = if snap.pet.exists {
-        uf.bottom() + 42.0
-    } else {
-        uf.bottom() + 6.0
-    };
-    for (i, p) in snap.party.iter().enumerate() {
-        if p.exists {
+    // Party: compact frames in one horizontal row under the player (below aura strip);
+    // each member's target sits in a thinner row directly underneath.
+    let c = cell(snap);
+    let party_h = 2.0 * c;
+    let party_tgt_h = 1.5 * c;
+    let party_gap = 0.3 * c;
+    let party_y = uf.bottom() + 4.0 * c;
+    let present: Vec<(usize, _)> = snap
+        .party
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.exists)
+        .collect();
+    if !present.is_empty() {
+        let n = present.len() as f32;
+        let party_w = ((uf.w - party_gap * (n - 1.0)) / n).max(6.0 * c);
+        let mut px = uf.x;
+        for (i, p) in present {
             unit_frame(
                 frame,
                 state,
-                Rect::new(12.0, py, 150.0, 34.0),
+                snap,
+                Rect::new(px, party_y, party_w, party_h),
                 Z_HUD,
                 p,
                 &format!("Party{}", i + 1),
                 HitId(id::UNIT_PARTY_BASE.0 + i as u32),
                 id::AURA_BASE.0 + 96 + (i as u32) * 8,
             );
-            py += 38.0;
+            if let Some(t) = snap.party_targets.get(i).filter(|t| t.exists) {
+                unit_frame(
+                    frame,
+                    state,
+                    snap,
+                    Rect::new(px, party_y + party_h + 0.25 * c, party_w, party_tgt_h),
+                    Z_HUD,
+                    t,
+                    "?",
+                    HitId(id::UNIT_PARTY_TARGET_BASE.0 + i as u32),
+                    // Display-only; CancelAura map does not cover these.
+                    id::AURA_BASE.0 + 200,
+                );
+            }
+            px += party_w + party_gap;
         }
     }
     if snap.target.exists {
-        let mm = snap
-            .minimap_rect
-            .unwrap_or(Rect::new(snap.screen_w - 160.0, 16.0, 140.0, 140.0));
-        let tr = Rect::new(mm.x - 188.0, 12.0, 180.0, 42.0);
+        let tr = center_seat(snap, 16.0, -15.0, 18.0, 2.8);
         unit_frame(
             frame,
             state,
+            snap,
             tr,
             Z_HUD,
             &snap.target,
@@ -192,23 +453,89 @@ fn unit_frames(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             id::UNIT_TARGET,
             id::AURA_BASE.0 + 32,
         );
-        let is_player = snap.target.class_id != 0 || snap.target.race_id != 0;
-        if is_player {
-            let btn = Rect::new(tr.x, tr.bottom() + 2.0, 52.0, 18.0);
-            frame.button(
-                id::TARGET_INSPECT,
-                btn,
-                Z_HUD + 2,
-                "观察",
-                state.hover == Some(id::TARGET_INSPECT) || state.inspect_open,
+        if snap.targettarget.exists {
+            let tot_w = 12.0 * c;
+            let tot_h = 2.2 * c;
+            let tot = Rect::new(
+                tr.right() + 0.4 * c,
+                tr.y + (tr.h - tot_h) * 0.5,
+                tot_w,
+                tot_h,
+            );
+            unit_frame(
+                frame,
+                state,
+                snap,
+                tot,
+                Z_HUD,
+                &snap.targettarget,
+                "ToT",
+                id::UNIT_TARGETTARGET,
+                id::AURA_BASE.0 + 160,
             );
         }
+    }
+}
+
+/// Classic UnitPopup stand-in: right-click a unit frame → Adapta dropdown.
+fn paint_unit_menu(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+    let Some(menu) = state.unit_menu.as_ref() else {
+        return;
+    };
+    let rows: &[(HitId, &str)] = match menu.kind {
+        UnitMenuKind::Player => &[
+            (id::UNIT_MENU_RESET, "重置副本"),
+            (id::UNIT_MENU_CANCEL, "取消"),
+        ],
+        UnitMenuKind::Target => &[
+            (id::UNIT_MENU_INSPECT, "观察"),
+            (id::UNIT_MENU_INVITE, "邀请"),
+            (id::UNIT_MENU_FOLLOW, "跟随"),
+            (id::UNIT_MENU_CANCEL, "取消"),
+        ],
+    };
+    let row_h = 22.0;
+    let pad = 6.0;
+    let title_h = 20.0;
+    let w = menu.anchor.w.clamp(140.0, 180.0);
+    let h = pad + title_h + rows.len() as f32 * row_h + pad;
+    let mut x = menu.anchor.x;
+    let mut y = menu.anchor.bottom() + 4.0;
+    if x + w > snap.screen_w - 4.0 {
+        x = (snap.screen_w - w - 4.0).max(0.0);
+    }
+    if y + h > snap.screen_h - 4.0 {
+        y = (menu.anchor.y - h - 4.0).max(0.0);
+    }
+    let r = Rect::new(x, y, w, h);
+    let z = crate::state::Z_POPUP;
+    let content = r.inset(tokens::UF_BORDER);
+    frame.backdrop_shadow(content, z, tokens::UF_BORDER);
+    frame.backdrop(content, z + 1, tokens::PANEL, tokens::BORDER, tokens::UF_BORDER);
+    frame.label_outlined(
+        Rect::new(r.x + 8.0, r.y + pad, r.w - 16.0, title_h),
+        z + 3,
+        &menu.title,
+        12.0,
+        tokens::HOVER,
+        Align::Center,
+    );
+    for (i, (hid, label)) in rows.iter().enumerate() {
+        let br = Rect::new(
+            r.x + 8.0,
+            r.y + pad + title_h + i as f32 * row_h,
+            r.w - 16.0,
+            row_h - 2.0,
+        );
+        let hover = state.hovering(*hid, br);
+        frame.button(*hid, br, z + 4, label, hover);
     }
 }
 
 fn unit_frame(
     frame: &mut Frame,
     state: &UiState,
+    snap: &Snapshot,
     rect: Rect,
     z: u32,
     u: &crate::snapshot::UnitSnap,
@@ -216,13 +543,46 @@ fn unit_frame(
     unit_hit: HitId,
     aura_base: u32,
 ) {
+    let c = cell(snap);
     let hover = state.hover == Some(unit_hit);
-    frame.border_box(
-        rect,
-        z,
-        tokens::PANEL,
-        if hover { tokens::HOVER } else { tokens::BORDER },
-    );
+    let bw = tokens::UF_BORDER;
+    // Adapta: no outer panel — hp + power each have their own CreateBackdrop.
+    // pspace = -1 → power tucked under hp with one border of gap.
+    let power_h = (0.48 * c).max(4.0);
+    let gap = bw; // ~ -1 * pixel spacing after both borders
+    let hp_h = (rect.h - power_h - gap).max(6.0);
+    let hp_r = Rect::new(rect.x, rect.y, rect.w, hp_h);
+    let pw_r = Rect::new(rect.x, hp_r.bottom() + gap, rect.w, power_h);
+
+    let border = if hover {
+        tokens::HOVER
+    } else if u.in_combat {
+        tokens::COMBAT_BORDER
+    } else {
+        tokens::BORDER
+    };
+    let hp_frac = if u.health_max > 0.0 {
+        u.health / u.health_max
+    } else {
+        0.0
+    };
+    let pw_frac = if u.power_max > 0.0 {
+        u.power / u.power_max
+    } else {
+        0.0
+    };
+
+    // Health: custom bg well + textured fill.
+    frame.backdrop(hp_r, z, tokens::UNIT_BG, border, bw);
+    if hp_frac > 0.0 {
+        frame.textured(
+            Rect::new(hp_r.x, hp_r.y, hp_r.w * hp_frac, hp_r.h),
+            z + 2,
+            tokens::HEALTH,
+            tokens::BAR_TEX,
+            None,
+        );
+    }
     let name = if u.name.is_empty() {
         fallback.to_string()
     } else if u.level > 0 {
@@ -230,52 +590,52 @@ fn unit_frame(
     } else {
         u.name.clone()
     };
-    frame.label(
-        Rect::new(rect.x + 4.0, rect.y + 2.0, rect.w - 8.0, 13.0),
-        z + 2,
+    let name_color = tokens::class_color(u.class_id);
+    let font = (hp_r.h * 0.55).clamp(9.0, 12.0);
+    frame.label_outlined(
+        Rect::new(hp_r.x + 3.0, hp_r.y, hp_r.w * 0.55 - 4.0, hp_r.h),
+        z + 4,
         name,
-        11.0,
-        tokens::TEXT,
+        font,
+        name_color,
         Align::Left,
     );
-    let hp = if u.health_max > 0.0 {
-        u.health / u.health_max
-    } else {
-        0.0
-    };
-    let pw = if u.power_max > 0.0 {
-        u.power / u.power_max
-    } else {
-        0.0
-    };
-    let bar_w = rect.w - 8.0;
-    let hp_r = Rect::new(rect.x + 4.0, rect.y + 17.0, bar_w, 9.0);
-    frame.bar(hp_r, z + 3, hp, tokens::HEALTH);
     if u.health_max > 0.0 {
-        frame.label(
-            hp_r,
+        frame.label_outlined(
+            Rect::new(hp_r.x + hp_r.w * 0.45, hp_r.y, hp_r.w * 0.55 - 3.0, hp_r.h),
             z + 4,
             format!("{:.0}/{:.0}", u.health, u.health_max),
-            9.0,
+            font,
             tokens::TEXT,
-            Align::Center,
+            Align::Right,
         );
     }
-    let pw_r = Rect::new(rect.x + 4.0, rect.y + 28.0, bar_w, 7.0);
-    frame.bar(pw_r, z + 3, pw, tokens::power_color(u.power_type));
+
+    frame.backdrop(pw_r, z, tokens::UNIT_BG, border, bw);
+    if pw_frac > 0.0 {
+        frame.textured(
+            Rect::new(pw_r.x, pw_r.y, pw_r.w * pw_frac, pw_r.h),
+            z + 2,
+            tokens::power_color(u.power_type),
+            tokens::BAR_TEX,
+            None,
+        );
+    }
     if u.power_max > 0.0 {
-        frame.label(
+        frame.label_outlined(
             pw_r,
             z + 4,
             format!("{:.0}/{:.0}", u.power, u.power_max),
-            8.0,
+            (power_h * 0.9).clamp(7.0, 10.0),
             tokens::TEXT,
             Align::Center,
         );
     }
+
+    let hit_r = Rect::new(rect.x - bw, rect.y - bw, rect.w + 2.0 * bw, rect.h + 2.0 * bw);
     frame.hits.push(crate::quad::Hit {
         id: unit_hit,
-        rect,
+        rect: hit_r,
         z: z + 8,
     });
     paint_unit_auras(frame, state, rect, z, u, aura_base);
@@ -292,44 +652,138 @@ fn paint_unit_auras(
     let mut helpful: Vec<_> = u.auras.iter().filter(|a| a.helpful).collect();
     let mut harmful: Vec<_> = u.auras.iter().filter(|a| !a.helpful).collect();
     helpful.truncate(8);
-    let room = 8usize.saturating_sub(helpful.len());
-    harmful.truncate(room);
-    let show: Vec<_> = helpful.into_iter().chain(harmful).take(8).collect();
-    if show.is_empty() {
+    harmful.truncate(8);
+    if helpful.is_empty() && harmful.is_empty() {
         return;
     }
     let sz = 18.0;
     let gap = 2.0;
-    let y = frame_rect.bottom() + 2.0;
-    for (i, a) in show.iter().enumerate() {
-        let r = Rect::new(frame_rect.x + i as f32 * (sz + gap), y, sz, sz);
-        let border = if a.helpful {
-            [0.25, 0.55, 0.95, 1.0]
+    // Adapta: one strip under the power bar, same z-band as the unit frame
+    // (not elevated above peer HUD / later party frames). Buffs left→right,
+    // debuffs right→left on the same row; a second row only when both sides
+    // would collide in the middle.
+    let y0 = frame_rect.bottom() + tokens::UF_BORDER;
+    let helpful_w = if helpful.is_empty() {
+        0.0
+    } else {
+        let n = helpful.len() as f32;
+        n * sz + (n - 1.0) * gap
+    };
+    let harmful_w = if harmful.is_empty() {
+        0.0
+    } else {
+        let n = harmful.len() as f32;
+        n * sz + (n - 1.0) * gap
+    };
+    let same_row = helpful.is_empty()
+        || harmful.is_empty()
+        || helpful_w + harmful_w + gap <= frame_rect.w;
+    let mut idx = 0u32;
+    for (list, border, right_align, row) in [
+        (&helpful, [0.25, 0.55, 0.95, 1.0], false, 0u8),
+        (
+            &harmful,
+            [0.85, 0.2, 0.2, 1.0],
+            true,
+            if same_row { 0u8 } else { 1u8 },
+        ),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        let y = y0 + row as f32 * (sz + gap);
+        let n = list.len() as f32;
+        let row_w = n * sz + (n - 1.0) * gap;
+        let x0 = if right_align {
+            (frame_rect.right() - row_w).max(frame_rect.x)
         } else {
-            [0.85, 0.2, 0.2, 1.0]
+            frame_rect.x
         };
-        let hid = HitId(aura_base + i as u32);
-        let hov = state.hover == Some(hid);
-        frame.border_box(
-            r,
-            z + 9,
-            tokens::SLOT,
-            if hov { tokens::HOVER } else { border },
-        );
-        if let Some(icon) = &a.icon {
-            frame.quads.push(crate::quad::Quad {
-                rect: r.inset(1.0),
-                z: z + 10,
-                color: [1.0, 1.0, 1.0, 1.0],
-                texture: Some(tokens::icon(icon)),
-                text: None,
+        for (i, a) in list.iter().enumerate() {
+            let r = Rect::new(x0 + i as f32 * (sz + gap), y, sz, sz);
+            let hid = HitId(aura_base + idx);
+            idx += 1;
+            let hov = state.hover == Some(hid);
+            // Same band as unit_frame content (z..z+8); stay under later peer frames.
+            frame.border_box(
+                r,
+                z + 5,
+                tokens::SLOT,
+                if hov { tokens::HOVER } else { border },
+            );
+            if let Some(icon) = &a.icon {
+                frame.quads.push(crate::quad::Quad {
+                    rect: r.inset(1.0),
+                    z: z + 6,
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    texture: Some(tokens::icon(icon)),
+                    uv: Some(tokens::ICON_CROP),
+                    text: None,
+                });
+            }
+            // Duration pie: darken from the top as time runs out.
+            if a.remaining_frac > 0.02 && a.remaining_frac < 0.98 {
+                let cover = (1.0 - a.remaining_frac).clamp(0.0, 1.0);
+                let oh = r.h * cover;
+                frame.fill(
+                    Rect::new(r.x, r.y, r.w, oh),
+                    z + 7,
+                    [0.0, 0.0, 0.0, 0.45],
+                );
+            }
+            if a.stacks > 1 {
+                frame.label_outlined(
+                    Rect::new(r.x, r.bottom() - 11.0, r.w - 1.0, 11.0),
+                    z + 7,
+                    format!("{}", a.stacks),
+                    9.0,
+                    tokens::TEXT,
+                    Align::Right,
+                );
+            }
+            // Adaptive unit: hours → minutes → seconds (h / m / s).
+            if let Some(secs) = a.remaining_secs {
+                frame.label_outlined(
+                    Rect::new(r.x - 4.0, r.bottom() - 1.0, r.w + 8.0, 10.0),
+                    z + 7,
+                    format_aura_remaining(secs),
+                    8.0,
+                    tokens::TEXT,
+                    Align::Center,
+                );
+            }
+            frame.hits.push(crate::quad::Hit {
+                id: hid,
+                rect: r,
+                z: z + 7,
             });
         }
-        frame.hits.push(crate::quad::Hit {
-            id: hid,
-            rect: r,
-            z: z + 11,
-        });
+    }
+}
+
+/// Buff/debuff countdown: hour / minute / second by magnitude (`12s`, `3m`, `2h`).
+pub fn format_aura_remaining(secs: u32) -> String {
+    if secs >= 3600 {
+        format!("{}h", secs / 3600)
+    } else if secs >= 60 {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{}s", secs)
+    }
+}
+
+#[cfg(test)]
+mod aura_remaining_tests {
+    use super::format_aura_remaining;
+
+    #[test]
+    fn adaptive_units() {
+        assert_eq!(format_aura_remaining(0), "0s");
+        assert_eq!(format_aura_remaining(59), "59s");
+        assert_eq!(format_aura_remaining(60), "1m");
+        assert_eq!(format_aura_remaining(3599), "59m");
+        assert_eq!(format_aura_remaining(3600), "1h");
+        assert_eq!(format_aura_remaining(10 * 3600), "10h");
     }
 }
 
@@ -341,7 +795,9 @@ fn farm_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     let w = 480.0;
     let h = 28.0;
     let r = Rect::new((snap.screen_w - w) * 0.5, 8.0, w, h);
-    frame.border_box(r, Z_HUD + 40, tokens::PANEL, tokens::BORDER);
+    let content = r.inset(tokens::UF_BORDER);
+    frame.backdrop_shadow(content, Z_HUD + 39, tokens::UF_BORDER);
+    frame.backdrop(content, Z_HUD + 40, tokens::PANEL, tokens::BORDER, tokens::UF_BORDER);
     let elapsed = format_clock(f.elapsed_secs);
     let mut parts = vec![f.mode.clone()];
     if f.radius > 0 {
@@ -359,7 +815,7 @@ fn farm_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         ));
     }
     let line = parts.join(" · ");
-    frame.label(
+    frame.label_outlined(
         Rect::new(r.x + 10.0, r.y, r.w - 70.0, r.h),
         Z_HUD + 42,
         line,
@@ -401,392 +857,650 @@ fn copper_farm(copper: u32) -> String {
     }
 }
 
-fn message_log(frame: &mut Frame, snap: &Snapshot) {
-    let c = cell(snap);
-    let w = 32.0 * c;
-    let h = 7.0 * c;
-    let strip = 18.0;
-    let r = Rect::new(10.0, snap.screen_h - h - 10.0, w, h);
-    frame.border_box(r, Z_LOG, tokens::PANEL, tokens::BORDER);
+fn message_log(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    let (w, h) = message_log_outer();
+    // Same screen-edge inset as the command strip's visual outer.
+    let edge = corner_outer_pad();
+    let r = Rect::new(edge, snap.screen_h - h - edge, w, h);
+    let content = r.inset(tokens::UF_BORDER);
+    frame.backdrop(content, Z_LOG, tokens::CHAT, tokens::BORDER, tokens::UF_BORDER);
+    // Full panel hit so wheel / hover work even with few lines.
+    frame.hits.push(crate::quad::Hit {
+        id: id::MESSAGE_LOG,
+        rect: content,
+        z: Z_LOG + 1,
+    });
 
-    let body = Rect::new(r.x, r.y, r.w, r.h - strip);
-    let line_h = 13.0;
-    let max_lines = ((body.h - 6.0) / line_h).floor().max(1.0) as usize;
-    let start = snap.log.len().saturating_sub(max_lines);
-    for (i, line) in snap.log[start..].iter().enumerate() {
-        frame.label(
-            Rect::new(body.x + 6.0, body.y + 4.0 + i as f32 * line_h, body.w - 12.0, line_h),
+    const FONT: f32 = 11.0;
+    const LINE_H: f32 = 15.0;
+    const PAD_X: f32 = 8.0;
+    const PAD_Y: f32 = 5.0;
+    // Reserve a right gutter so text does not jump when arrows appear.
+    const GUTTER: f32 = 16.0;
+
+    let max_lines = ((content.h - PAD_Y * 2.0) / LINE_H).floor().max(1.0) as usize;
+    state.log_page = max_lines;
+    sync_log_scroll(state, snap.log.len(), max_lines);
+    let max_scroll = snap.log.len().saturating_sub(max_lines);
+    let scroll = state.log_scroll.min(max_scroll);
+    state.log_scroll = scroll;
+    let end = snap.log.len().saturating_sub(scroll);
+    let start = end.saturating_sub(max_lines);
+
+    let text_w = (content.w - PAD_X * 2.0 - GUTTER).max(24.0);
+    for (i, line) in snap.log[start..end].iter().enumerate() {
+        frame.label_outlined(
+            Rect::new(
+                content.x + PAD_X,
+                content.y + PAD_Y + i as f32 * LINE_H,
+                text_w,
+                LINE_H,
+            ),
             Z_LOG + 3,
             line.text.clone(),
-            11.0,
+            FONT,
             tokens::TEXT,
             Align::Left,
         );
     }
 
-    let strip_r = Rect::new(r.x + 1.0, r.bottom() - strip, r.w - 2.0, strip - 1.0);
-    frame.fill(strip_r, Z_LOG + 4, [0.0, 0.0, 0.0, 0.55]);
-    let bags = format!("{} ({}/{})", snap.bag_free, snap.bag_used, snap.bag_max);
-    frame.label(
-        Rect::new(strip_r.x + 6.0, strip_r.y, strip_r.w * 0.35, strip_r.h),
-        Z_LOG + 5,
-        bags,
-        11.0,
-        tokens::TEXT_DIM,
-        Align::Left,
+    let hovering = matches!(
+        state.hover,
+        Some(id::MESSAGE_LOG) | Some(id::LOG_SCROLL_UP) | Some(id::LOG_SCROLL_DOWN)
     );
-    frame.label(
-        Rect::new(strip_r.x + strip_r.w * 0.35, strip_r.y, strip_r.w * 0.2, strip_r.h),
-        Z_LOG + 5,
-        snap.clock.clone(),
-        11.0,
-        tokens::TEXT,
-        Align::Center,
-    );
-    paint_money(
-        frame,
-        Rect::new(strip_r.x + strip_r.w * 0.55, strip_r.y, strip_r.w * 0.45 - 6.0, strip_r.h),
-        Z_LOG + 5,
-        snap.gold,
-    );
+    if hovering && max_scroll > 0 {
+        let aw = 14.0;
+        let ah = 14.0;
+        let ax = content.right() - aw - 2.0;
+        let up = Rect::new(ax, content.y + PAD_Y, aw, ah);
+        let down = Rect::new(ax, content.bottom() - ah - PAD_Y, aw, ah);
+        let can_up = scroll < max_scroll;
+        let can_down = scroll > 0;
+        frame.button_enabled(
+            id::LOG_SCROLL_UP,
+            up,
+            Z_LOG + 6,
+            "▲",
+            state.hover == Some(id::LOG_SCROLL_UP),
+            can_up,
+        );
+        frame.button_enabled(
+            id::LOG_SCROLL_DOWN,
+            down,
+            Z_LOG + 6,
+            "▼",
+            state.hover == Some(id::LOG_SCROLL_DOWN),
+            can_down,
+        );
+    }
 }
 
-fn paint_money(frame: &mut Frame, rect: Rect, z: u32, copper: u32) {
-    let g = copper / 10000;
-    let s = (copper / 100) % 100;
-    let c = copper % 100;
-    // Three short runs right-aligned in the strip (host has no multi-color span).
-    let third = rect.w / 3.0;
-    frame.label(
-        Rect::new(rect.x, rect.y, third, rect.h),
-        z,
-        format!("{g}g"),
-        11.0,
-        tokens::GOLD,
-        Align::Right,
-    );
-    frame.label(
-        Rect::new(rect.x + third, rect.y, third, rect.h),
-        z,
-        format!("{s}s"),
-        11.0,
-        tokens::SILVER,
-        Align::Center,
-    );
-    frame.label(
-        Rect::new(rect.x + third * 2.0, rect.y, third, rect.h),
-        z,
-        format!("{c}c"),
-        11.0,
-        tokens::COPPER,
-        Align::Left,
-    );
+/// Keep the same absolute lines on screen when new messages arrive while scrolled up.
+fn sync_log_scroll(state: &mut UiState, len: usize, page: usize) {
+    if len > state.log_len_seen {
+        let added = len - state.log_len_seen;
+        if state.log_scroll > 0 {
+            state.log_scroll = state.log_scroll.saturating_add(added);
+        }
+    }
+    state.log_len_seen = len;
+    let max_scroll = len.saturating_sub(page.max(1));
+    state.log_scroll = state.log_scroll.min(max_scroll);
 }
 
+/// Shared action-slot metrics (Adapta icon 17 + border 4).
+/// Also used by the bottom-right command strip so its icons match MultiBarRight.
+pub(crate) fn action_metrics() -> (f32, f32, f32, f32) {
+    let face = 17.0;
+    let border_w = 4.0;
+    let slot = face + border_w * 2.0;
+    let gap = 1.0;
+    (face, border_w, slot, gap)
+}
+
+/// Visual outer W×H of the bottom-right 7×2 command strip
+/// (icon grid + inner pad + pfUI backdrop border).
+pub(crate) fn command_strip_outer() -> (f32, f32) {
+    let (_face, _bw, slot, gap) = action_metrics();
+    let pad = 2.0;
+    let border = 2.0;
+    let cols = 7.0;
+    let grid_w = cols * slot + (cols - 1.0) * gap;
+    let grid_h = slot * 2.0 + gap;
+    (
+        grid_w + (pad + border) * 2.0,
+        grid_h + (pad + border) * 2.0,
+    )
+}
+
+/// Bottom-left message log outer size: wider than the command strip so shout /
+/// system lines fit on one row; height stays matched for corner balance.
+pub fn message_log_outer() -> (f32, f32) {
+    let (_strip_w, h) = command_strip_outer();
+    // ~28 CJK glyphs at 11px + pad + scroll gutter.
+    (320.0, h)
+}
+
+/// Bottom action cluster: left 4×3 + main + 主上 + right 4×3.
+/// Returns the top y of **主上** (XP / Enter chat seat above it — not the taller side bars).
 fn action_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
-    let slot = 36.0;
-    let gap = 2.0;
-    let n = 12.0;
-    let bar_w = n * slot + (n - 1.0) * gap;
-    let ax = (snap.screen_w - bar_w) * 0.5;
-    let ay = snap.screen_h - 72.0;
-    for i in 0..12 {
-        let r = Rect::new(ax + i as f32 * (slot + gap), ay, slot, slot);
-        let hid = HitId(id::ACTION_BASE.0 + i as u32);
-        let hover = state.hover == Some(hid);
-        let pressed = state.action_pressed == Some(i as u32)
-            || snap.actions.get(i).is_some_and(|a| a.pressed);
-        let out_of_range = snap
-            .actions
-            .get(i)
-            .and_then(|a| a.in_range)
-            .is_some_and(|ok| !ok);
-        let border = if pressed {
-            [1.0, 0.85, 0.35, 1.0]
-        } else if out_of_range {
-            [0.9, 0.15, 0.15, 1.0]
-        } else if hover {
-            tokens::HOVER
-        } else {
-            tokens::BORDER
-        };
-        let well = if pressed {
-            [0.22, 0.18, 0.08, 0.95]
-        } else {
-            tokens::SLOT
-        };
-        frame.border_box_w(r, Z_BARS, well, border, if pressed { 3.0 } else { 2.0 });
-        if let Some(a) = snap.actions.get(i) {
-            if let Some(icon) = &a.icon {
-                let alpha = if a.usable { 1.0 } else { 0.35 };
-                frame.quads.push(crate::quad::Quad {
-                    rect: r.inset(2.0),
-                    z: Z_BARS + 2,
-                    color: [1.0, 1.0, 1.0, alpha],
-                    texture: Some(tokens::icon(icon)),
-                    text: None,
-                });
-                if a.oom {
-                    frame.fill(r.inset(2.0), Z_BARS + 2, [0.2, 0.35, 0.75, 0.35]);
-                }
-                if pressed {
-                    frame.fill(r.inset(2.0), Z_BARS + 3, [1.0, 0.9, 0.4, 0.22]);
-                }
-                if a.cooldown > 0.05 {
-                    // Dim overlay proportional to remaining cooldown (1 = full cover).
-                    let cover = a.cooldown.clamp(0.0, 1.0);
-                    let oh = (r.h - 4.0) * cover;
-                    frame.fill(
-                        Rect::new(r.x + 2.0, r.y + 2.0 + (r.h - 4.0 - oh), r.w - 4.0, oh),
-                        Z_BARS + 4,
-                        [0.0, 0.0, 0.0, 0.55],
-                    );
-                }
-            } else {
-                let hotkey = match i {
-                    9 => "0".into(),
-                    10 => "-".into(),
-                    11 => "=".into(),
-                    n => format!("{}", n + 1),
-                };
-                frame.label(r, Z_BARS + 3, hotkey, 10.0, tokens::TEXT_DIM, Align::Center);
+    let (_face, border_w, slot, gap) = action_metrics();
+    let main_w = 12.0 * slot + 11.0 * gap;
+    // Side bars: 4 columns × 3 rows (flanking MultiBar).
+    let side_w = 4.0 * slot + 3.0 * gap;
+    let side_h = 3.0 * slot + 2.0 * gap;
+    let cluster_gap = 6.0;
+    let pad = CORNER_PAD;
+    let bar_gap = 3.0;
+    let total_w = side_w + cluster_gap + main_w + cluster_gap + side_w;
+    let left_x = (snap.screen_w - total_w) * 0.5;
+    let main_x = left_x + side_w + cluster_gap;
+    let right_x = main_x + main_w + cluster_gap;
+    let ay_main = snap.screen_h - slot - pad;
+    let ay_up = ay_main - slot - bar_gap;
+    let ay_side = snap.screen_h - side_h - pad;
+
+    // Left MultiBarLeft → UI 24..36 as 4×3.
+    paint_action_grid(frame, state, snap, left_x, ay_side, 4, 3, 24, border_w, slot, gap, false);
+    // 主上 MultiBarBottomLeft → UI 12..24.
+    for i in 0..12u32 {
+        let r = Rect::new(main_x + i as f32 * (slot + gap), ay_up, slot, slot);
+        paint_action_slot(frame, state, snap, r, 12 + i, border_w, false);
+    }
+    // Main bar UI 0..12.
+    for i in 0..12u32 {
+        let r = Rect::new(main_x + i as f32 * (slot + gap), ay_main, slot, slot);
+        paint_action_slot(frame, state, snap, r, i, border_w, true);
+    }
+    // Right MultiBarRight → UI 36..48 as 4×3.
+    paint_action_grid(frame, state, snap, right_x, ay_side, 4, 3, 36, border_w, slot, gap, false);
+
+    ay_up
+}
+
+fn paint_action_grid(
+    frame: &mut Frame,
+    state: &UiState,
+    snap: &Snapshot,
+    x0: f32,
+    y0: f32,
+    cols: u32,
+    rows: u32,
+    ui_base: u32,
+    border_w: f32,
+    slot: f32,
+    gap: f32,
+    hotkeys: bool,
+) {
+    for row in 0..rows {
+        for col in 0..cols {
+            let i = ui_base + row * cols + col;
+            let r = Rect::new(
+                x0 + col as f32 * (slot + gap),
+                y0 + row as f32 * (slot + gap),
+                slot,
+                slot,
+            );
+            paint_action_slot(frame, state, snap, r, i, border_w, hotkeys);
+        }
+    }
+}
+
+fn paint_action_slot(
+    frame: &mut Frame,
+    state: &UiState,
+    snap: &Snapshot,
+    r: Rect,
+    ui_i: u32,
+    border_w: f32,
+    hotkeys: bool,
+) {
+    let hid = HitId(id::ACTION_BASE.0 + ui_i);
+    let hover = state.hover == Some(hid);
+    let pressed = state.action_pressed == Some(ui_i)
+        || snap.actions.get(ui_i as usize).is_some_and(|a| a.pressed);
+    let out_of_range = snap
+        .actions
+        .get(ui_i as usize)
+        .and_then(|a| a.in_range)
+        .is_some_and(|ok| !ok);
+    let empty = snap
+        .actions
+        .get(ui_i as usize)
+        .map(|a| a.icon.is_none())
+        .unwrap_or(true);
+    // Ghost empty wells while a payload is held (classic ShowGrid).
+    let drop_target = state.drag.is_some() && (hover || empty);
+    let border = if pressed {
+        [1.0, 0.85, 0.35, 1.0]
+    } else if out_of_range {
+        [0.9, 0.15, 0.15, 1.0]
+    } else if hover || drop_target {
+        tokens::HOVER
+    } else {
+        tokens::BORDER
+    };
+    let well = if pressed {
+        [0.22, 0.18, 0.08, 0.95]
+    } else {
+        tokens::SLOT
+    };
+    let bw = if pressed { border_w + 1.0 } else { border_w };
+    frame.border_box_w(r, Z_BARS, well, border, bw);
+    if let Some(a) = snap.actions.get(ui_i as usize) {
+        if let Some(icon) = &a.icon {
+            let alpha = if a.usable { 1.0 } else { 0.35 };
+            let face_r = r.inset(border_w);
+            frame.quads.push(crate::quad::Quad {
+                rect: face_r,
+                z: Z_BARS + 2,
+                color: [1.0, 1.0, 1.0, alpha],
+                texture: Some(tokens::icon(icon)),
+                uv: Some(tokens::ICON_CROP),
+                text: None,
+            });
+            if a.oom {
+                frame.fill(face_r, Z_BARS + 2, [0.2, 0.35, 0.75, 0.35]);
+            }
+            if pressed {
+                frame.fill(face_r, Z_BARS + 3, [1.0, 0.9, 0.4, 0.22]);
+            }
+            if a.cooldown > 0.05 {
+                let cover = a.cooldown.clamp(0.0, 1.0);
+                let oh = face_r.h * cover;
+                frame.fill(
+                    Rect::new(face_r.x, face_r.y + (face_r.h - oh), face_r.w, oh),
+                    Z_BARS + 4,
+                    [0.0, 0.0, 0.0, 0.55],
+                );
+            }
+            // Consumable / ammo count (bottom-right); hotkeys stay top-left.
+            if a.show_count {
+                frame.label_outlined(
+                    Rect::new(r.x, r.bottom() - 12.0, r.w - 2.0, 12.0),
+                    Z_BARS + 5,
+                    format!("{}", a.count),
+                    10.0,
+                    tokens::TEXT,
+                    Align::Right,
+                );
             }
         }
-        frame.hits.push(crate::quad::Hit {
-            id: hid,
-            rect: r,
-            z: Z_BARS + 5,
-        });
+        if hotkeys {
+            let hotkey = match ui_i {
+                9 => "0".into(),
+                10 => "-".into(),
+                11 => "=".into(),
+                n if n < 9 => format!("{}", n + 1),
+                _ => String::new(),
+            };
+            if !hotkey.is_empty() {
+                frame.label_outlined(
+                    Rect::new(r.x + 2.0, r.y + 1.0, r.w * 0.5, 11.0),
+                    Z_BARS + 5,
+                    hotkey,
+                    9.0,
+                    tokens::TEXT_DIM,
+                    Align::Left,
+                );
+            }
+        }
     }
-    ay + slot
+    frame.hits.push(crate::quad::Hit {
+        id: hid,
+        rect: r,
+        z: Z_BARS + 6,
+    });
 }
 
-fn xp_cast(frame: &mut Frame, snap: &Snapshot, bar_bottom: f32) {
+fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
     let xp_frac = if snap.xp_max > 0.0 {
         snap.xp / snap.xp_max
     } else {
         0.0
     };
-    // Sit XP snug under the action bar (not a floating strip at the very bottom).
+    let (_face, _bw, slot, gap) = action_metrics();
+    let main_w = 12.0 * slot + 11.0 * gap;
+    let ax = (snap.screen_w - main_w) * 0.5;
+    let xp_h = 4.0;
+    // Thin green line across main + 主上 width.
     frame.bar(
-        Rect::new(snap.screen_w * 0.25, bar_bottom + 4.0, snap.screen_w * 0.5, 8.0),
+        Rect::new(ax, cluster_top - xp_h - 2.0, main_w, xp_h),
         Z_BARS + 10,
         xp_frac,
         tokens::XP,
     );
     if let Some(name) = &snap.cast_name {
-        let r = Rect::new(snap.screen_w * 0.5 - 120.0, snap.screen_h * 0.62, 240.0, 20.0);
-        frame.bar(r, Z_BARS + 15, snap.cast_frac, tokens::CAST);
-        frame.label(r, Z_BARS + 17, name.clone(), 12.0, tokens::TEXT, Align::Center);
+        // Same face size as panel list rows (merchant / craft / spellbook).
+        let icon_sz = crate::chrome::list_row::ICON;
+        let bar_h = crate::chrome::list_row::ICON;
+        let cast_w = 260.0;
+        let cx = snap.screen_w * 0.5;
+        let cy = snap.screen_h * 0.58;
+        let bar_r = Rect::new(cx - cast_w * 0.5 + icon_sz * 0.5, cy, cast_w - icon_sz, bar_h);
+        let tint = if snap.cast_interruptible {
+            tokens::CAST_INTERRUPT
+        } else {
+            tokens::CAST
+        };
+        // Fill width = cast_frac of the track (thumb / leading edge tracks real progress).
+        frame.bar(bar_r, Z_BARS + 15, snap.cast_frac, tint);
+        if let Some(icon) = &snap.cast_icon {
+            let ir = Rect::new(bar_r.x - icon_sz - 2.0, bar_r.y, icon_sz, icon_sz);
+            frame.border_box(ir, Z_BARS + 16, tokens::SLOT, tokens::BORDER);
+            frame.quads.push(crate::quad::Quad {
+                rect: ir.inset(1.0),
+                z: Z_BARS + 17,
+                color: [1.0, 1.0, 1.0, 1.0],
+                texture: Some(tokens::icon(icon)),
+                uv: Some(tokens::ICON_CROP),
+                text: None,
+            });
+        }
+        let pad = 4.0;
+        let font = 12.0;
+        frame.label_outlined(
+            Rect::new(bar_r.x + pad, bar_r.y, bar_r.w * 0.55 - pad, bar_r.h),
+            Z_BARS + 18,
+            name.clone(),
+            font,
+            tokens::TEXT,
+            Align::Left,
+        );
+        if snap.cast_total > 0.0 {
+            frame.label_outlined(
+                Rect::new(
+                    bar_r.x + bar_r.w * 0.45,
+                    bar_r.y,
+                    bar_r.w * 0.55 - pad,
+                    bar_r.h,
+                ),
+                Z_BARS + 18,
+                format!("{:.1} / {:.1}", snap.cast_elapsed, snap.cast_total),
+                font,
+                tokens::TEXT,
+                Align::Right,
+            );
+        }
+    }
+}
+
+fn zone_coord_label(snap: &Snapshot) -> Option<String> {
+    let (l, r, t, b) = snap.map_continent_rect;
+    if (l - r).abs() < 1.0 || (t - b).abs() < 1.0 {
+        return None;
+    }
+    // Same axis law as panels::player_map_uv / benilla zone_uv.
+    let u = 1.0 - (snap.pos_y - r) / (l - r);
+    let v = 1.0 - (snap.pos_x - b) / (t - b);
+    if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+        Some(format!("{:.1}, {:.1}", u * 100.0, v * 100.0))
+    } else {
+        None
     }
 }
 
 fn minimap_chrome(frame: &mut Frame, snap: &Snapshot) {
-    let mm = snap
-        .minimap_rect
-        .unwrap_or(Rect::new(snap.screen_w - 160.0, 16.0, 140.0, 140.0));
+    let mm = minimap_rect(snap);
+    let chrome = MINIMAP_CHROME;
     // Border only — tiles sit in the hole via MinimapWidget.
     frame.border_box_w(
-        Rect::new(mm.x - 3.0, mm.y - 3.0, mm.w + 6.0, mm.h + 6.0),
+        Rect::new(mm.x - chrome, mm.y - chrome, mm.w + chrome * 2.0, mm.h + chrome * 2.0),
         Z_MM,
         [0.0, 0.0, 0.0, 0.0],
         tokens::BORDER,
-        3.0,
+        chrome,
     );
-    frame.label(
-        Rect::new(mm.x - 4.0, mm.bottom() + 4.0, mm.w + 8.0, 14.0),
+    // Zone above the square (clamped so a tight corner pad does not clip it);
+    // coords under it (README world.jpg).
+    let zone_h = 14.0;
+    let zone_y = (mm.y - zone_h - 2.0).max(1.0);
+    frame.label_outlined(
+        Rect::new(mm.x - 4.0, zone_y, mm.w + 8.0, zone_h),
         Z_MM + 2,
         snap.zone.clone(),
         11.0,
         tokens::TEXT,
         Align::Center,
     );
+    if let Some(coords) = zone_coord_label(snap) {
+        frame.label_outlined(
+            Rect::new(mm.x - 4.0, mm.bottom() + 4.0, mm.w + 8.0, 14.0),
+            Z_MM + 2,
+            coords,
+            10.0,
+            tokens::TEXT_DIM,
+            Align::Center,
+        );
+    }
 }
 
-fn paint_bags(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
-    let cols = 8;
-    let slot = 36.0;
-    let gap = 2.0;
-    let pages = if snap.bag_pages.is_empty() {
-        // Fallback: treat flat bag as one page.
-        None
-    } else {
-        Some(&snap.bag_pages)
-    };
-    let page_i = state
-        .bag_page
-        .min(pages.map(|p| p.len().saturating_sub(1)).unwrap_or(0));
-    let slots: &[crate::snapshot::BagSlot] = pages
-        .and_then(|p| p.get(page_i))
-        .map(|p| p.slots.as_slice())
-        .unwrap_or(&snap.bag);
-    let title = pages
-        .and_then(|p| p.get(page_i))
-        .map(|p| p.title.as_str())
-        .unwrap_or("背包");
-    let n = slots.len().max(16);
-    let rows = ((n + cols - 1) / cols).max(2);
-    let tab_h = if pages.map(|p| p.len()).unwrap_or(0) > 1 {
-        30.0
-    } else {
-        0.0
-    };
-    let filter_h = 26.0;
-    let w = cols as f32 * (slot + gap) + 16.0;
-    let h = rows as f32 * (slot + gap) + 36.0 + tab_h + filter_h;
-    let r = Rect::new(snap.screen_w - w - 24.0, snap.screen_h * 0.22, w, h);
-    frame.border_box(r, 200, tokens::PANEL, tokens::BORDER);
+fn paint_chat_box(frame: &mut Frame, state: &mut UiState, snap: &Snapshot, bar_top: f32) {
+    if !state.chat_open {
+        return;
+    }
+    let (_face, _bw, slot, gap) = action_metrics();
+    let main_w = 12.0 * slot + 11.0 * gap;
+    let x = (snap.screen_w - main_w) * 0.5;
+    let h = 26.0;
+    let y = bar_top - h - 6.0;
+    let r = Rect::new(x, y, main_w, h);
+    let focus = state.chat_focus || state.hover == Some(id::CHAT_BOX);
+    frame.border_box(
+        r,
+        Z_BARS + 20,
+        [0.05, 0.06, 0.07, 0.92],
+        if focus { tokens::HOVER } else { tokens::BORDER },
+    );
+    let shown = crate::input::field_display(
+        &state.chat_text,
+        &state.ime_preedit,
+        state.chat_focus,
+        state.text_all_selected,
+        "说点什么…（/ 或 . 命令）",
+    );
+    if state.chat_focus {
+        crate::input::note_ime_anchor(state, r);
+    }
     frame.label(
-        Rect::new(r.x + 8.0, r.y + 6.0, 80.0, 18.0),
-        202,
-        title,
-        13.0,
-        tokens::TEXT,
+        Rect::new(r.x + 8.0, r.y, r.w - 16.0, r.h),
+        Z_BARS + 21,
+        shown,
+        12.0,
+        if state.chat_text.is_empty() && state.ime_preedit.is_empty() {
+            tokens::TEXT_DIM
+        } else {
+            tokens::TEXT
+        },
         Align::Left,
     );
-    paint_money(
-        frame,
-        Rect::new(r.x + 70.0, r.y + 6.0, r.w - 110.0, 18.0),
-        202,
-        snap.gold,
+    frame.hits.push(crate::quad::Hit {
+        id: id::CHAT_BOX,
+        rect: r,
+        z: Z_BARS + 22,
+    });
+}
+
+fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    // One unified grid: flat snap.bag (backpack + equipped bags concatenated).
+    let cols = 8usize;
+    let slot = 36.0;
+    let gap = 2.0;
+    let pad = 8.0;
+    let slots = &snap.bag;
+    let filter = state.bag_filter;
+    // 「全部」keeps empty seats (capacity + drag targets). Other tabs pack matches only
+    // so essentials aren't lost under a sea of dimmed cloth / ore.
+    let paint_idx: Vec<usize> = if filter == 0 {
+        let n = slots.len().clamp(16, id::BAG_SLOT_COUNT as usize);
+        (0..n).collect()
+    } else {
+        slots
+            .iter()
+            .enumerate()
+            .take(id::BAG_SLOT_COUNT as usize)
+            .filter(|(_, s)| !s.empty && slot_matches_filter(s, filter))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    // Paint only real seats — do not pad the last row out to `cols` (that inflated capacity).
+    let n = paint_idx.len().max(if filter == 0 { 16 } else { 1 });
+    let rows = ((n + cols - 1) / cols).max(1);
+    let filter_h = 26.0;
+    let filter_btn_h = crate::chrome::TOOL_H;
+    let face_slot: f32 = 24.0;
+    let footer_h = face_slot.max(crate::chrome::FOOTER_H);
+    // Exact grid width (same 8-col rhythm as the bank); do not tier-bump.
+    let w = pad * 2.0 + cols as f32 * (slot + gap);
+    let h = crate::chrome::TITLE_H
+        + 4.0
+        + filter_h
+        + rows as f32 * (slot + gap)
+        + 4.0
+        + footer_h
+        + 8.0;
+    let r = crate::chrome::panel_rect(
+        state,
+        snap,
+        "bags",
+        snap.screen_w - w - 24.0,
+        snap.screen_h * 0.18,
+        w,
+        h,
     );
-    frame.button(
+    crate::chrome::paint_chrome(frame, state, "bags", "背包", r);
+    let z = state.panel_paint_z;
+    let bank = crate::chrome::title_btn_rect(r, 2.0, 44.0);
+    crate::chrome::paint_title_btn(
+        frame,
+        id::BAG_BANK,
+        bank,
+        z + 3,
+        "银行",
+        state.hover == Some(id::BAG_BANK),
+    );
+    let sort = crate::chrome::title_btn_rect(r, 1.0, 44.0);
+    crate::chrome::paint_title_btn(
+        frame,
         id::BAG_SORT,
-        Rect::new(r.right() - 76.0, r.y + 4.0, 44.0, 20.0),
-        203,
+        sort,
+        z + 3,
         "整理",
         state.hover == Some(id::BAG_SORT),
     );
-    frame.button(
-        id::PANEL_CLOSE,
-        Rect::new(r.right() - 28.0, r.y + 4.0, 24.0, 20.0),
-        203,
-        "×",
-        state.hover == Some(id::PANEL_CLOSE),
-    );
 
     let filter_labels = ["全部", "装备", "消耗", "配方", "垃圾"];
-    let fw = ((r.w - 16.0) / filter_labels.len() as f32).min(52.0);
-    let fy = r.y + 28.0 + tab_h;
+    let fw = ((r.w - pad * 2.0) / filter_labels.len() as f32).min(56.0);
+    let tool_y = crate::chrome::after_title(r);
+    let fy = tool_y + (filter_h - filter_btn_h) * 0.5;
     for (i, label) in filter_labels.iter().enumerate() {
         let hid = HitId(id::BAG_FILTER_BASE.0 + i as u32);
-        let fr = Rect::new(r.x + 8.0 + i as f32 * (fw + 2.0), fy, fw, 22.0);
+        let fr = Rect::new(r.x + pad + i as f32 * (fw + 2.0), fy, fw, filter_btn_h);
         frame.button(
             hid,
             fr,
-            204,
+            z + 4,
             label,
             state.bag_filter as usize == i || state.hover == Some(hid),
         );
     }
 
-    if let Some(pages) = pages {
-        if pages.len() > 1 {
-            let tw = ((r.w - 16.0) / pages.len() as f32).min(56.0);
-            for (i, p) in pages.iter().enumerate() {
-                let hid = HitId(id::BAG_PAGE_BASE.0 + i as u32);
-                let tr = Rect::new(r.x + 8.0 + i as f32 * (tw + 2.0), r.y + 28.0, tw, 24.0);
-                let border = if i == page_i || state.hover == Some(hid) {
-                    tokens::HOVER
-                } else {
-                    tokens::BORDER
-                };
-                frame.border_box(tr, 204, tokens::SLOT, border);
-                if let Some(icon) = &p.icon {
-                    frame.quads.push(crate::quad::Quad {
-                        rect: Rect::new(tr.x + 2.0, tr.y + 2.0, 20.0, 20.0),
-                        z: 205,
-                        color: [1.0, 1.0, 1.0, 1.0],
-                        texture: Some(tokens::icon(icon)),
-                        text: None,
-                    });
-                    frame.label(
-                        Rect::new(tr.x + 22.0, tr.y, tr.w - 24.0, tr.h),
-                        205,
-                        format!("{}", i),
-                        10.0,
-                        tokens::TEXT_DIM,
-                        Align::Center,
-                    );
-                } else {
-                    frame.label(tr, 205, p.title.clone(), 10.0, tokens::TEXT, Align::Center);
-                }
-                frame.hits.push(crate::quad::Hit {
-                    id: hid,
-                    rect: tr,
-                    z: 206,
-                });
-            }
-        }
-    }
-
-    let y0 = r.y + 28.0 + tab_h + filter_h;
-    for i in 0..rows * cols {
-        let c = i % cols;
-        let row = i / cols;
+    let y0 = tool_y + filter_h;
+    for paint_i in 0..n {
+        let c = paint_i % cols;
+        let row = paint_i / cols;
         let sr = Rect::new(
-            r.x + 8.0 + c as f32 * (slot + gap),
+            r.x + pad + c as f32 * (slot + gap),
             y0 + row as f32 * (slot + gap),
             slot,
             slot,
         );
-        let bag_match = slots
-            .get(i)
-            .map(|s| slot_matches_filter(s, state.bag_filter))
-            .unwrap_or(true);
-        frame.border_box_w(sr, 204, tokens::SLOT, tokens::BORDER, 2.0);
-        if let Some(s) = slots.get(i) {
-            let alpha = if bag_match { 1.0 } else { 0.35 };
+        let orig = paint_idx.get(paint_i).copied();
+        let slot_s = orig.and_then(|i| slots.get(i));
+        let qborder = slot_s
+            .filter(|s| !s.empty)
+            .map(|s| tokens::quality_border(s.quality))
+            .unwrap_or(tokens::BORDER);
+        let hid = orig.map(|i| HitId(id::BAG_BASE.0 + i as u32));
+        let border = if hid.is_some_and(|h| state.hover == Some(h)) {
+            tokens::HOVER
+        } else {
+            qborder
+        };
+        frame.border_box_w(sr, z + 4, tokens::SLOT, border, 2.0);
+        if let Some(s) = slot_s {
             if let Some(icon) = &s.icon {
+                // Stock unusable tint (`SetItemButtonTextureVertexColor` 1 / 0.1 / 0.1).
+                let tint = if s.unusable {
+                    [1.0, 0.1, 0.1, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                };
                 frame.quads.push(crate::quad::Quad {
                     rect: sr.inset(2.0),
-                    z: 205,
-                    color: [1.0, 1.0, 1.0, alpha],
+                    z: z + 5,
+                    color: tint,
                     texture: Some(tokens::icon(icon)),
+                    uv: Some(tokens::ICON_CROP),
                     text: None,
                 });
             }
             if s.count > 1 {
-                frame.label(
+                frame.label_outlined(
                     Rect::new(sr.x, sr.bottom() - 12.0, sr.w - 2.0, 12.0),
-                    206,
+                    z + 6,
                     format!("{}", s.count),
                     10.0,
                     tokens::TEXT,
                     Align::Right,
                 );
             }
-            if state.hover == Some(HitId(id::BAG_BASE.0 + i as u32)) && !s.name.is_empty() {
-                frame.label(
-                    Rect::new(r.x + 8.0, r.bottom() - 16.0, r.w - 16.0, 14.0),
-                    208,
-                    s.name.clone(),
-                    11.0,
-                    tokens::HOVER,
-                    Align::Left,
-                );
-            }
         }
-        let skip_hit = slots
-            .get(i)
-            .is_some_and(|s| !s.empty && !bag_match);
-        if !skip_hit {
+        if let Some(h) = hid {
             frame.hits.push(crate::quad::Hit {
-                id: HitId(id::BAG_BASE.0 + i as u32),
+                id: h,
                 rect: sr,
-                z: 207,
+                z: z + 7,
             });
         }
     }
+
+    // Footer: equipped bag faces (left) + purse (right).
+    let footer = Rect::new(
+        r.x + pad,
+        r.bottom() - footer_h - 4.0,
+        r.w - pad * 2.0,
+        footer_h,
+    );
+    let face_y = footer.y + (footer.h - face_slot) * 0.5;
+    crate::chrome::paint_bag_face_row(
+        frame,
+        state,
+        &snap.bag_faces,
+        id::BAG_FACE_BASE,
+        Rect::new(footer.x, face_y, 0.0, 0.0),
+        face_slot,
+        gap,
+        z + 8,
+    );
+    let money_w = 140.0;
+    crate::money::paint(
+        frame,
+        Rect::new(footer.right() - money_w, footer.y, money_w, footer.h),
+        z + 8,
+        snap.gold,
+        crate::money::MoneyStyle::Full,
+    );
 }
 
 fn slot_matches_filter(s: &crate::snapshot::BagSlot, filter: u8) -> bool {
     if s.empty {
-        return true;
+        return filter == 0;
     }
     match filter {
         0 => true,
-        1 => matches!(s.class, 2 | 4),
+        // Weapons / armor, plus 炉石 and profession tools (often Misc class).
+        1 => matches!(s.class, 2 | 4) || crate::bag_sort::is_essential(s.entry),
         2 => s.class == 0,
         3 => s.class == 9,
         4 => s.quality == 0,
@@ -795,16 +1509,20 @@ fn slot_matches_filter(s: &crate::snapshot::BagSlot, filter: u8) -> bool {
 }
 
 fn paint_esc(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+    // Above the panel stack band; below modal (450).
+    const Z: u32 = 420;
     let w = 220.0;
-    let h = 210.0;
+    let h = 220.0;
     let r = Rect::new((snap.screen_w - w) * 0.5, (snap.screen_h - h) * 0.35, w, h);
-    frame.border_box(r, 300, tokens::PANEL, tokens::BORDER);
-    frame.label(
-        Rect::new(r.x, r.y + 12.0, r.w, 22.0),
-        302,
+    let content = r.inset(tokens::UF_BORDER);
+    frame.backdrop_shadow(content, Z - 1, tokens::UF_BORDER);
+    frame.backdrop(content, Z, tokens::PANEL, tokens::BORDER, tokens::UF_BORDER);
+    frame.label_outlined(
+        Rect::new(r.x, r.y + 14.0, r.w, 22.0),
+        Z + 2,
         "Soloroth",
         16.0,
-        tokens::HOVER,
+        tokens::TITLE,
         Align::Center,
     );
     let items = [
@@ -814,8 +1532,15 @@ fn paint_esc(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         (id::ESC_QUIT, "退出"),
         (id::ESC_RESUME, "继续"),
     ];
+    // pfUI GameMenu: even rung spacing, gap before resume.
     for (i, (hid, label)) in items.iter().enumerate() {
-        let br = Rect::new(r.x + 24.0, r.y + 44.0 + i as f32 * 30.0, r.w - 48.0, 26.0);
-        frame.button(*hid, br, 304, label, state.hover == Some(*hid));
+        let extra = if i >= 3 { 10.0 } else { 0.0 };
+        let br = Rect::new(
+            r.x + 24.0,
+            r.y + 48.0 + i as f32 * 28.0 + extra,
+            r.w - 48.0,
+            24.0,
+        );
+        frame.button(*hid, br, Z + 4, label, state.hover == Some(*hid));
     }
 }

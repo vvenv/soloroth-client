@@ -81,8 +81,8 @@ pub(crate) struct DeathNet {
     pub(crate) resurrect: Option<ResurrectOffer>,
     /// Our streamed corpse object's guid, which `CMSG_RECLAIM_CORPSE` carries like the 1.12 client.
     pub(crate) corpse_guid: Option<u64>,
-    /// The spirit healer awaiting the XP-loss answer (`[0xc4d798]`); Accept sends
-    /// `CMSG_SPIRIT_HEALER_ACTIVATE`.
+    /// The spirit healer awaiting confirm (`[0xc4d798]`); Accept sends
+    /// `CMSG_SPIRIT_HEALER_ACTIVATE` (Soloroth: sickness only, no XP/durability loss).
     pub(crate) spirit_healer: Option<u64>,
     /// Water-walking is granted on our mover; mirrored, not applied: walking on the water surface
     /// is not built.
@@ -123,12 +123,25 @@ pub(crate) struct DeathLatches {
     /// The corpse-range latch `[0xb4e324]`: whether the last verdict signalled was in range
     /// (`0x4920f0`), which the cascade's corpse step zeroes into whichever VM is live.
     corpse_in_range: bool,
+    /// Native RECOVER_CORPSE Cancel / Esc: hide until the ghost leaves range (stock hides the
+    /// StaticPopup; walking out and back re-fires `CORPSE_IN_RANGE`).
+    recover_dismissed: bool,
 }
 
 impl DeathLatches {
     /// Whether the corpse is currently in reclaim range (native death modal).
     pub(crate) fn corpse_in_range(&self) -> bool {
         self.corpse_in_range
+    }
+
+    /// Whether the native recover dialog was cancelled while still in range.
+    pub(crate) fn recover_dismissed(&self) -> bool {
+        self.recover_dismissed
+    }
+
+    /// Hide the recover dialog until out-of-range clears it.
+    pub(crate) fn dismiss_recover(&mut self) {
+        self.recover_dismissed = true;
     }
 
     /// The corpse-range latch set, as a ghost in range of its corpse left it.
@@ -146,6 +159,9 @@ impl DeathLatches {
     ) -> Option<CorpseSignal> {
         if std::mem::replace(&mut self.corpse_in_range, in_range) == in_range {
             return None;
+        }
+        if !in_range {
+            self.recover_dismissed = false;
         }
         Some(if in_range {
             CorpseSignal::in_range(corpse)
@@ -416,7 +432,10 @@ pub(crate) fn reset_corpse(
     if let Some(death_net) = death_net {
         death_net.corpse = None;
     }
-    latches.is_some_and(|latches| std::mem::take(&mut latches.corpse_in_range))
+    latches.is_some_and(|latches| {
+        latches.recover_dismissed = false;
+        std::mem::take(&mut latches.corpse_in_range)
+    })
 }
 
 /// `QueryCorpse 0x491f50`'s tail: `MSG_CORPSE_QUERY` (`0x491fb2`-`0x491fdf`) while the active
@@ -1424,6 +1443,7 @@ mod tests {
         world.init_resource::<DeathNet>();
         world.insert_resource(DeathLatches {
             corpse_in_range: true,
+            recover_dismissed: false,
         });
         world
             .run_system_cached_with(

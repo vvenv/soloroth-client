@@ -25,6 +25,23 @@ impl FrameHandle {
     pub(crate) fn fingerprint_bits(self) -> u64 {
         (u64::from(self.generation) << 32) | u64::from(self.index)
     }
+
+    /// Reserved handle the widget arena never issues: Soloroth's native paperdoll seats its
+    /// `PlayerModel` booth by this key (no FrameXML `CharacterModelFrame`).
+    pub const fn native_paperdoll() -> Self {
+        Self {
+            index: u32::MAX,
+            generation: u32::MAX,
+        }
+    }
+
+    /// Reserved handle for the observe / inspect paperdoll booth (no FrameXML `InspectModelFrame`).
+    pub const fn native_inspect() -> Self {
+        Self {
+            index: u32::MAX - 1,
+            generation: u32::MAX,
+        }
+    }
 }
 
 /// A generational handle to a [`Region`] (a texture or fontstring leaf).

@@ -3,7 +3,7 @@
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
-use super::{drive_blip_tooltip, BlipBlock, BlipName, MinimapBlipHover};
+use super::{blip_tooltip_text, drive_blip_tooltip, BlipBlock, BlipName, MinimapBlipHover};
 use crate::names::NameCache;
 use crate::net::NetCommands;
 
@@ -223,4 +223,24 @@ fn the_lines_join_in_the_probes_order_greyed_and_named() {
         text,
         "Stormwind\nAldwyn\nGoldshire\n|cffb0b0b0Copper Vein|r\nMarshal"
     );
+}
+
+/// Native UI reads the same join as the FrameXML probe (herb / ore template names in hand).
+#[test]
+fn blip_tooltip_text_names_a_tracked_herb() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = App::new();
+    app.init_resource::<NameCache>()
+        .init_resource::<crate::net::GuidIndex>();
+    let mut hover = MinimapBlipHover::default();
+    hover.push(BlipBlock::Dot(0), BlipName::Known("银叶草".into()), false);
+    let tip = app
+        .world_mut()
+        .run_system_once(
+            move |names: Res<NameCache>, objects: crate::net::Objects| {
+                blip_tooltip_text(&hover, &names, &objects, None)
+            },
+        )
+        .unwrap();
+    assert_eq!(tip.as_deref(), Some("银叶草"));
 }

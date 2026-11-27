@@ -168,4 +168,13 @@ mod tests {
         let hits = search("奥格", 10);
         assert!(!hits.is_empty());
     }
+
+    #[test]
+    fn capital_districts_have_zh() {
+        let honor = by_name("ValleyOfHonor").expect("ValleyOfHonor");
+        assert_eq!(honor.zh, "荣誉谷");
+        assert!(honor.py.contains("rongyugu"));
+        assert_eq!(by_name("TheDrag").expect("TheDrag").zh, "暗巷区");
+        assert!(!search("荣誉", 5).is_empty());
+    }
 }

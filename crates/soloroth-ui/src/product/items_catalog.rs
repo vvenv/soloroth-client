@@ -16,6 +16,8 @@ pub struct CatalogItem {
     pub zh: String,
     /// `"initials fullpinyin"` (lower ASCII), empty when no Chinese name.
     pub py: String,
+    /// Extensionless `Interface\Icons\…` leaf (`INV_Misc_Rune_01`); empty when unknown.
+    pub icon: String,
     en_lower: String,
 }
 
@@ -98,7 +100,13 @@ fn by_entry() -> &'static std::collections::HashMap<u32, usize> {
 }
 
 fn parse_bin(mut data: &[u8]) -> Result<Vec<CatalogItem>, &'static str> {
-    if data.len() < 8 || &data[..4] != b"SIT1" {
+    // SIT1 = names only; SIT2 adds an icon leaf after py (tools/items/bake-item-icons.py).
+    let with_icon = match data.get(..4) {
+        Some(b"SIT1") => false,
+        Some(b"SIT2") => true,
+        _ => return Err("bad magic"),
+    };
+    if data.len() < 8 {
         return Err("bad magic");
     }
     let count = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
@@ -118,6 +126,11 @@ fn parse_bin(mut data: &[u8]) -> Result<Vec<CatalogItem>, &'static str> {
         let (en, rest) = read_str(data)?;
         let (zh, rest) = read_str(rest)?;
         let (py, rest) = read_str(rest)?;
+        let (icon, rest) = if with_icon {
+            read_str(rest)?
+        } else {
+            (String::new(), rest)
+        };
         data = rest;
         let en_lower = en.to_ascii_lowercase();
         out.push(CatalogItem {
@@ -130,6 +143,7 @@ fn parse_bin(mut data: &[u8]) -> Result<Vec<CatalogItem>, &'static str> {
             en,
             zh,
             py,
+            icon,
             en_lower,
         });
     }
@@ -185,7 +199,7 @@ pub fn search(query: &str, usable: Option<UsableMe>, limit: usize) -> Vec<&'stat
     if q.is_empty() {
         return Vec::new();
     }
-    let limit = limit.min(MAX_HITS).max(1);
+    let limit = limit.clamp(1, MAX_HITS);
     let catalog = load();
 
     if let Ok(id) = q.parse::<u32>() {
@@ -285,6 +299,7 @@ mod tests {
         assert_eq!(it.en, "Hearthstone");
         assert_eq!(it.zh, "炉石");
         assert!(it.py.contains("lushi"));
+        assert_eq!(it.icon, "INV_Misc_Rune_01");
     }
 
     #[test]

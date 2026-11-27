@@ -264,10 +264,39 @@ fn decode_custom_cursor_rgba(
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct DisplayedCursor(pub(crate) crate::target::WorldCursor);
 
+/// Guid of the bag item under the native pointer while a merchant is open, for the sell cursor.
+/// `None` when native UI is off, the vendor is closed, or the hit is empty / not a bag slot.
+/// Uses [`crate::native_ui::NativeState::merchant_open`] (synced from the vendor resource in
+/// paint) — `HostedVm` already holds `MerchantOpen`, so this system must not request it again.
+fn native_bag_sell_guid(
+    native: Option<&crate::native_ui::NativeState>,
+    bags: Option<&crate::native_ui::NativeBagSlots>,
+) -> Option<u64> {
+    if !crate::run_mode::native_ui() {
+        return None;
+    }
+    let state = native?;
+    if !state.0.merchant_open {
+        return None;
+    }
+    let hover = state.0.hover?;
+    let base = soloroth_ui::state::id::BAG_BASE.0;
+    let count = soloroth_ui::state::id::BAG_SLOT_COUNT;
+    if !(base..base + count).contains(&hover.0) {
+        return None;
+    }
+    let index = (hover.0 - base) as usize;
+    let slot = bags?.0.get(index).filter(|s| !s.empty && s.guid != 0)?;
+    Some(slot.guid)
+}
+
 /// Resolve this frame's displayed cursor: one sticky mode with two writers, the world (the
 /// WorldFrame's hover handler `0x481790`, only while it holds mouse focus) and FrameXML
 /// (`SetCursor`, `ResetCursor`, `ShowContainerSellCursor`, `ShowInspectCursor`). Between writes
 /// the last value stands, so a frame that calls no cursor function changes nothing.
+///
+/// Native UI has no FrameXML bag OnEnter, so [`native_bag_sell_guid`] stands in for
+/// `ShowContainerSellCursor` while a vendor is open.
 fn drive_displayed_cursor(
     // What the host also reaches, read before the VM runs with the host lent.
     mut hosted: ParamSet<(
@@ -281,11 +310,16 @@ fn drive_displayed_cursor(
     mut displayed: ResMut<DisplayedCursor>,
     mut custom: ResMut<CustomCursorName>,
     screen: Res<crate::loading_screen::LoadingScreen>,
+    // Cleared when the native sell override ends, so leaving a bag slot restores the base.
+    mut native_sell: Local<bool>,
+    native: Option<Res<crate::native_ui::NativeState>>,
+    bag_slots: Option<Res<crate::native_ui::NativeBagSlots>>,
 ) {
     let p = hosted.p0();
     // The cursor mode the cursor entry raises (`0x6e50ab`), not the word alone, which the arm's
     // last leg leaves standing past its send (`0x6e5467`, `0x6e5547`).
     let targeting_active = p.shown();
+    let sell_guid = native_bag_sell_guid(native.as_deref(), bag_slots.as_deref());
     hosted.p1().run(|script| {
         use crate::target::{CursorKind, WorldCursor};
         use benilla_ui::script::UiCursorMode;
@@ -299,6 +333,7 @@ fn drive_displayed_cursor(
         if screen.covering() {
             displayed.0 = WorldCursor::default();
             *last = None;
+            *native_sell = false;
             return;
         }
 
@@ -327,6 +362,16 @@ fn drive_displayed_cursor(
         } else {
             WorldCursor::default()
         };
+
+        // Native stand-in for `ShowContainerSellCursor` (`0x4fa460`): Buy over an occupied,
+        // unlocked bag slot while a vendor is open. Same gates as `sell_cursor_shut` (targeting /
+        // repair) and the locked-item bail (`0x4fa4bf`); never greys. Decided before
+        // `take_cursor_write` borrows the script mutably.
+        let want_sell = sell_guid.is_some_and(|guid| {
+            !targeting_active
+                && !repair
+                && !script.as_ref().is_some_and(|s| s.item_locked(guid))
+        });
 
         if let Some(script) = script {
             if let Some(write) = script.take_cursor_write() {
@@ -378,6 +423,7 @@ fn drive_displayed_cursor(
                     None => base,
                 };
                 *last = Some(base);
+                *native_sell = false;
                 return;
             }
         }
@@ -391,6 +437,23 @@ fn drive_displayed_cursor(
                 *world
             };
             *last = None;
+            *native_sell = false;
+            return;
+        }
+        if want_sell {
+            displayed.0 = WorldCursor {
+                kind: CursorKind::Buy,
+                unable: false,
+            };
+            *last = Some(base);
+            *native_sell = true;
+            return;
+        }
+        if *native_sell {
+            // Left the sellable slot (or the vendor closed): restore like `ResetCursor()`.
+            displayed.0 = base;
+            *last = Some(base);
+            *native_sell = false;
             return;
         }
         // Over UI with no FrameXML write: crossing in, or a base change, restores the base once.
@@ -1182,6 +1245,56 @@ mod tests {
         assert_eq!(
             frame(lit, SWORD, true, "SetCursor(\"CAST_ERROR_CURSOR\")"),
             CAST_GREY
+        );
+    }
+
+    /// Native UI: merchant open + bag item hover → Buy (sell) cursor, like `ShowContainerSellCursor`.
+    #[test]
+    fn native_bag_hover_with_merchant_open_shows_the_sell_cursor() {
+        let mut app = App::new();
+        app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        app.insert_resource(crate::loading_screen::LoadingScreen::default());
+        app.insert_resource(WorldCursor::default());
+        app.insert_resource(crate::ui_script::PointerOverUi(true));
+        app.insert_resource(DisplayedCursor(WorldCursor::default()));
+        app.init_resource::<CustomCursorName>();
+        app.insert_resource(crate::spell::SpellTargeting::default());
+
+        let mut native = crate::native_ui::NativeState::default();
+        native.0.merchant_open = true;
+        native.0.hover = Some(soloroth_ui::state::id::BAG_BASE);
+        app.insert_resource(native);
+
+        let mut slot = soloroth_ui::snapshot::BagSlot::default();
+        slot.empty = false;
+        slot.guid = 0xABC;
+        slot.name = "Jerky".into();
+        app.insert_resource(crate::native_ui::NativeBagSlots(vec![slot]));
+
+        app.world_mut()
+            .run_system_once(drive_displayed_cursor)
+            .expect("the displayed cursor drives");
+        assert_eq!(
+            app.world().resource::<DisplayedCursor>().0,
+            WorldCursor {
+                kind: CursorKind::Buy,
+                unable: false,
+            },
+            "occupied bag slot under a vendor shows the sell (Buy) cursor"
+        );
+
+        // Leave the slot: restore Point like `ResetCursor()`.
+        app.world_mut()
+            .resource_mut::<crate::native_ui::NativeState>()
+            .0
+            .hover = None;
+        app.world_mut()
+            .run_system_once(drive_displayed_cursor)
+            .expect("the displayed cursor drives");
+        assert_eq!(
+            app.world().resource::<DisplayedCursor>().0,
+            WorldCursor::default(),
+            "leaving the bag slot restores the base cursor"
         );
     }
 

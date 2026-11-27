@@ -95,7 +95,7 @@ pub(crate) fn attack_nearest_probe(
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct AttackPress<'w, 's> {
     pick: crate::target::AttackPick<'w, 's>,
-    selection: ResMut<'w, crate::target::Selection>,
+    pub(crate) selection: ResMut<'w, crate::target::Selection>,
     seam: crate::creature_anim::AttackSeam<'w, 's>,
     ui_errors: Res<'w, UiErrorKeys>,
 }

@@ -6127,6 +6127,7 @@ name = "soloroth-ui"
 version = "0.3.1"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

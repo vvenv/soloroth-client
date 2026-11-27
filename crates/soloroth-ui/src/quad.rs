@@ -29,6 +29,11 @@ impl Rect {
         )
     }
 
+    /// Grow outward (pfUI CreateBackdrop: backdrop sits outside content).
+    pub fn outset(self, n: f32) -> Self {
+        Self::new(self.x - n, self.y - n, self.w + 2.0 * n, self.h + 2.0 * n)
+    }
+
     pub fn right(self) -> f32 {
         self.x + self.w
     }
@@ -47,6 +52,8 @@ pub struct Quad {
     pub color: [f32; 4],
     /// Optional texture path (`Interface\\…`); host resolves.
     pub texture: Option<String>,
+    /// Optional UV `[left, right, top, bottom]` (normalized); `None` = full.
+    pub uv: Option<[f32; 4]>,
     /// Optional label drawn as text on top of this rect (host lays out glyphs).
     pub text: Option<TextRun>,
 }
@@ -58,6 +65,8 @@ pub struct TextRun {
     pub size: f32,
     pub color: [f32; 4],
     pub align: Align,
+    /// pfUI unit/default OUTLINE.
+    pub outline: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,10 +102,23 @@ impl Frame {
             z,
             color,
             texture: None,
+            uv: None,
             text: None,
         });
     }
 
+    pub fn textured(&mut self, rect: Rect, z: u32, color: [f32; 4], path: &str, uv: Option<[f32; 4]>) {
+        self.quads.push(Quad {
+            rect,
+            z,
+            color,
+            texture: Some(path.to_string()),
+            uv,
+            text: None,
+        });
+    }
+
+    /// Outer-rect chrome: border ring inside `rect`, fill inset (panel shells).
     pub fn border_box(&mut self, rect: Rect, z: u32, fill: [f32; 4], border: [f32; 4]) {
         self.border_box_w(rect, z, fill, border, 1.0);
     }
@@ -104,6 +126,32 @@ impl Frame {
     pub fn border_box_w(&mut self, rect: Rect, z: u32, fill: [f32; 4], border: [f32; 4], width: f32) {
         self.fill(rect, z, border);
         self.fill(rect.inset(width), z + 1, fill);
+    }
+
+    /// pfUI CreateBackdrop: content rect, border expands **outside**.
+    pub fn backdrop(
+        &mut self,
+        content: Rect,
+        z: u32,
+        fill: [f32; 4],
+        border: [f32; 4],
+        border_w: f32,
+    ) {
+        let outer = content.outset(border_w);
+        self.fill(outer, z, border);
+        self.fill(content, z + 1, fill);
+    }
+
+    /// Soft drop under a panel (Adapta often has shadow off; keep subtle).
+    pub fn backdrop_shadow(&mut self, content: Rect, z: u32, border_w: f32) {
+        let outer = content.outset(border_w + 3.0);
+        self.textured(
+            outer,
+            z,
+            [0.0, 0.0, 0.0, 0.35],
+            tokens::GLOW_TEX,
+            None,
+        );
     }
 
     pub fn label(
@@ -115,24 +163,77 @@ impl Frame {
         color: [f32; 4],
         align: Align,
     ) {
+        self.label_ex(rect, z, text, size, color, align, false);
+    }
+
+    pub fn label_outlined(
+        &mut self,
+        rect: Rect,
+        z: u32,
+        text: impl Into<String>,
+        size: f32,
+        color: [f32; 4],
+        align: Align,
+    ) {
+        self.label_ex(rect, z, text, size, color, align, true);
+    }
+
+    fn label_ex(
+        &mut self,
+        rect: Rect,
+        z: u32,
+        text: impl Into<String>,
+        size: f32,
+        color: [f32; 4],
+        align: Align,
+        outline: bool,
+    ) {
         self.quads.push(Quad {
             rect,
             z,
             color: [0.0, 0.0, 0.0, 0.0],
             texture: None,
+            uv: None,
             text: Some(TextRun {
                 text: text.into(),
                 size,
                 color,
                 align,
+                outline,
             }),
         });
     }
 
     pub fn button(&mut self, id: HitId, rect: Rect, z: u32, label: &str, hover: bool) {
-        let border = if hover { tokens::HOVER } else { tokens::BORDER };
+        self.button_enabled(id, rect, z, label, hover, true);
+    }
+
+    /// Like [`Self::button`]; when `enabled` is false the label dims (hit still registers so a
+    /// disabled Accept does not fall through to the modal scrim / Cancel).
+    pub fn button_enabled(
+        &mut self,
+        id: HitId,
+        rect: Rect,
+        z: u32,
+        label: &str,
+        hover: bool,
+        enabled: bool,
+    ) {
+        let border = if hover && enabled {
+            tokens::HOVER
+        } else {
+            tokens::BORDER
+        };
         self.border_box(rect, z, tokens::PANEL, border);
-        self.label(rect, z + 2, label, 13.0, tokens::TEXT, Align::Center);
+        // Middle seats the em box; CJK ink sits high in that box (unused descender), so
+        // +1 keeps「制造」/「全部」and the other short labels optically centered in the well.
+        let label_r = Rect::new(rect.x, rect.y + 1.0, rect.w, rect.h);
+        let color = if enabled {
+            tokens::TEXT
+        } else {
+            tokens::TEXT_DIM
+        };
+        self.label_outlined(label_r, z + 2, label, 13.0, color, Align::Center);
         self.hits.push(Hit {
             id,
             rect,
@@ -140,15 +241,17 @@ impl Frame {
         });
     }
 
-    /// pfUI-style action square: border + icon face (or empty well).
+    /// pfUI-style action square: border + cropped icon face (or empty well).
     pub fn icon_button(&mut self, id: HitId, rect: Rect, z: u32, icon: &str, hover: bool) {
         let border = if hover { tokens::HOVER } else { tokens::BORDER };
-        self.border_box_w(rect, z, tokens::SLOT, border, 2.0);
+        let bw = (rect.w * 0.25).clamp(2.0, tokens::ACTION_BORDER);
+        self.border_box_w(rect, z, tokens::SLOT, border, bw);
         self.quads.push(Quad {
-            rect: rect.inset(2.0),
+            rect: rect.inset(bw),
             z: z + 2,
             color: [1.0, 1.0, 1.0, 1.0],
             texture: Some(tokens::icon(icon)),
+            uv: Some(tokens::ICON_CROP),
             text: None,
         });
         self.hits.push(Hit {
@@ -158,16 +261,46 @@ impl Frame {
         });
     }
 
-    pub fn bar(&mut self, rect: Rect, z: u32, frac: f32, fill: [f32; 4]) {
-        self.border_box(rect, z, [0.05, 0.05, 0.05, 0.9], tokens::BORDER);
+    /// Atlas cell button (CharacterCreate races/classes/gender): full path + exact TexCoords.
+    pub fn atlas_button(
+        &mut self,
+        id: HitId,
+        rect: Rect,
+        z: u32,
+        path: &str,
+        uv: [f32; 4],
+        hover: bool,
+    ) {
+        let border = if hover { tokens::HOVER } else { tokens::BORDER };
+        let bw = (rect.w * 0.25).clamp(2.0, tokens::ACTION_BORDER);
+        self.border_box_w(rect, z, tokens::SLOT, border, bw);
+        self.quads.push(Quad {
+            rect: rect.inset(bw),
+            z: z + 2,
+            color: [1.0, 1.0, 1.0, 1.0],
+            texture: Some(path.to_string()),
+            uv: Some(uv),
+            text: None,
+        });
+        self.hits.push(Hit {
+            id,
+            rect,
+            z: z + 3,
+        });
+    }
+
+    /// Status bar with pfUI bar texture tint (falls back to solid if media missing at host).
+    pub fn status_bar(&mut self, rect: Rect, z: u32, frac: f32, tint: [f32; 4]) {
+        self.backdrop(rect, z, tokens::BAR_WELL, tokens::BORDER, tokens::UF_BORDER);
         let f = frac.clamp(0.0, 1.0);
         if f > 0.0 {
-            let inner = rect.inset(1.0);
-            self.fill(
-                Rect::new(inner.x, inner.y, inner.w * f, inner.h),
-                z + 2,
-                fill,
-            );
+            let fill = Rect::new(rect.x, rect.y, rect.w * f, rect.h);
+            self.textured(fill, z + 2, tint, tokens::BAR_TEX, None);
         }
+    }
+
+    /// Legacy solid bar (XP/cast when texture optional); prefers textured fill.
+    pub fn bar(&mut self, rect: Rect, z: u32, frac: f32, fill: [f32; 4]) {
+        self.status_bar(rect, z, frac, fill);
     }
 }

@@ -195,9 +195,14 @@ pub(crate) struct MinimapSlot {
     pub(crate) alpha: f32,
 }
 
+/// Opaque white square coverage mask for the native Adapta seat (pfUI `img:minimap`), as opposed
+/// to the stock circular `Textures\MinimapMask`.
+#[derive(Resource, Clone)]
+pub(crate) struct SquareMinimapMask(pub Handle<Image>);
+
 /// The loaded minimap fixtures; absent, the map draws nothing and its XML children still render.
 #[derive(Resource, Default)]
-struct MinimapAssets {
+pub(crate) struct MinimapAssets {
     translate: MinimapTranslate,
     /// The three process-wide textures by [`MinimapArtSlot`]: the disc's mask (`0xbc7968`), the
     /// landmark atlas `Interface\Minimap\POIIcons` (`0xbc827c`) and the dot atlas
@@ -206,6 +211,17 @@ struct MinimapAssets {
     /// `SpellShapeshiftForm.dbc`, the tracking dots' creature-type override (a cat-form druid is a
     /// Beast).
     forms: Option<HashMap<u32, benilla_formats::ShapeshiftForm>>,
+}
+
+/// Clip tiles to a square hole (native UI). Call each frame the Adapta seat is parked.
+pub(crate) fn apply_square_mask(assets: &mut MinimapAssets, square: &Handle<Image>) {
+    assets.art[MinimapArtSlot::Mask as usize].current = Some(square.clone());
+}
+
+/// Restore the stock circular disc mask after the native seat clears.
+pub(crate) fn apply_default_mask(assets: &mut MinimapAssets) {
+    let tex = &mut assets.art[MinimapArtSlot::Mask as usize];
+    tex.current = tex.default.clone();
 }
 
 /// One of the minimap's process-wide textures as drawn.
@@ -304,6 +320,13 @@ fn setup_minimap(
                     }
                 }
             };
+            // White opaque 8×8: full coverage, no RGB tint when outdoor tiles modulate by the mask.
+            let square = images.add(benilla_assets::mask_image(
+                8,
+                8,
+                [255u8, 255, 255, 255].repeat(64),
+            ));
+            commands.insert_resource(SquareMinimapMask(square));
             commands.insert_resource(MinimapAssets {
                 translate,
                 art,
@@ -721,11 +744,26 @@ fn emit_minimap(
                 &mut quads,
                 &mut hover,
             );
-            // The in-range party dots (blue cell 4, 1.3×), last.
+            // The in-range party dots (blue cell 4, 1.3×), last. Native UI also draws the
+            // out-of-range rim chevrons (no Minimap Model children without FrameXML).
             let pet = me.and_then(|(s, _)| s.0.unit_pet_guid());
+            let native = crate::run_mode::native_ui();
             blips::emit_party_dots(
-                ctx, &group, &guids, &unit_pos, pet, icons, &mut quads, &mut hover,
+                ctx,
+                &group,
+                &guids,
+                &unit_pos,
+                pet,
+                icons,
+                native,
+                &mut quads,
+                &mut hover,
             );
+        }
+        // Player facing arrow: stock is the Minimap's 9th Model child; native has no FrameXML.
+        // Body facing (same as the wire orientation); far-sight camera facing is FrameXML-only.
+        if crate::run_mode::native_ui() && player.active {
+            blips::emit_player_arrow(ctx, player.facing(), &mut quads);
         }
     }
     *blip_hover = hover;

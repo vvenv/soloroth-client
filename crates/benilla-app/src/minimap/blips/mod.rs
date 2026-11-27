@@ -26,7 +26,10 @@
 //! Not built: the landmark `WorldStateID` gate (`0x6d9b27`).
 //!
 //! Deviation: dots re-project every frame, where the reference draws coordinates about 1 s
-//! stale, because that staleness is a throttle quirk.
+//! stale, because that staleness is a throttle quirk. Soloroth native UI (no FrameXML Minimap)
+//! also draws the player-facing arrow and out-of-range party rim arrows as filled chevrons —
+//! the reference leaves those to the Minimap's engine `Model` children — and feeds the same
+//! probe text ([`blip_tooltip_text`]) into the native hover plate instead of `GameTooltip`.
 //!
 //! The cross-interior grey (`0xffb0b0b0`) comes from an indoor-containment mismatch; the
 //! reference's compare (`0x670540`) is untraced. The tooltip sits at the cursor; its exact seat
@@ -34,7 +37,9 @@
 
 mod dots;
 
-pub(super) use dots::{emit_party_dots, emit_quest_dots, emit_tracking_dots, SelfTracking};
+pub(super) use dots::{
+    emit_party_dots, emit_player_arrow, emit_quest_dots, emit_tracking_dots, SelfTracking,
+};
 
 use bevy::math::Rect;
 use bevy::prelude::*;
@@ -466,6 +471,48 @@ pub(super) fn group_arrow_records<F: bevy::ecs::query::QueryFilter>(
     })
 }
 
+/// Resolve hover lines to the probe's tooltip text (`0x4eb0c0`): names join in
+/// [`MinimapBlipHover::lines`]' order with `\n` (`0x835144`); a grey dot wraps in
+/// `|cffb0b0b0`…`|r` (`0x84c69c`, `0x844538`); a unit whose name does not resolve has no line
+/// (`0x4eb785`). Shared by the FrameXML GameTooltip drive and the native UI plate.
+pub(crate) fn blip_tooltip_text(
+    hover: &MinimapBlipHover,
+    names: &NameCache,
+    objects: &crate::net::Objects,
+    commands: Option<&NetCommands>,
+) -> Option<String> {
+    let lines: Vec<String> = hover
+        .lines()
+        .into_iter()
+        .filter_map(|line| {
+            let name = match &line.name {
+                BlipName::Known(name) => name.clone(),
+                // A live object names itself through its name method (`0x4eb31a`, vtable slot
+                // 28, `GetUnitName` with a callback), which every probe runs, so a refused name
+                // is asked again about once per answer; a guid with no object only reads
+                // (`0x4eb33c`), and so does a creature's record (`0x60934b`).
+                BlipName::Unit(guid) => {
+                    let ask = if objects.store(*guid).is_some() {
+                        match commands {
+                            Some(c) => Ask::Event(c),
+                            None => Ask::Read,
+                        }
+                    } else {
+                        Ask::Read
+                    };
+                    names.resolve(objects, *guid, ask)?.to_string()
+                }
+            };
+            Some(if line.grey {
+                format!("|cffb0b0b0{name}|r")
+            } else {
+                name
+            })
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// Show a line for every element under the cursor; a unit's name resolves through its object or
 /// the name cache. This is the in-rect half of the Minimap's probe `0x4eb0c0`, which the hover walk
 /// runs on the Minimap while it holds the hover or the capture ([`UiScript::minimap_probed`]). The
@@ -488,33 +535,7 @@ pub(super) fn drive_blip_tooltip(
         if !script.minimap_probed() {
             return;
         }
-        let lines: Vec<String> = hover
-            .lines()
-            .into_iter()
-            .filter_map(|line| {
-                let name = match &line.name {
-                    BlipName::Known(name) => name.clone(),
-                    // A live object names itself through its name method (`0x4eb31a`, vtable slot
-                    // 28, `GetUnitName` with a callback), which every probe runs, so a refused name
-                    // is asked again about once per answer; a guid with no object only reads
-                    // (`0x4eb33c`), and so does a creature's record (`0x60934b`).
-                    BlipName::Unit(guid) => {
-                        let ask = if objects.store(*guid).is_some() {
-                            Ask::Event(&commands)
-                        } else {
-                            Ask::Read
-                        };
-                        names.resolve(&objects, *guid, ask)?.to_string()
-                    }
-                };
-                Some(if line.grey {
-                    format!("|cffb0b0b0{name}|r")
-                } else {
-                    name
-                })
-            })
-            .collect();
-        let show = (!lines.is_empty()).then(|| lines.join("\n"));
+        let show = blip_tooltip_text(&hover, &names, &objects, Some(&commands));
         match (show, script.minimap_blip()) {
             // The same text: the plate, owned in mode 6, follows the cursor in its own update.
             (Some(t), Some(held)) if t == held => {}

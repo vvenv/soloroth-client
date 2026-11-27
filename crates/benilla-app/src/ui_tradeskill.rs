@@ -160,7 +160,7 @@ fn skill_slot(
 
 /// `GetTradeSkillLine`'s rank and maximum (`0x4fdd40`): each half of the slot plus the permanent
 /// bonus, read unsigned, when the half is above 0 (`0x4fddf0`-`0x4fddff`, `0x4fde63`-`0x4fde71`).
-fn skill_rank(store: &ObjectStore, skill_id: u32) -> (u32, u32) {
+pub(crate) fn skill_rank(store: &ObjectStore, skill_id: u32) -> (u32, u32) {
     let Some(s) = skill_slot(store, skill_id) else {
         return (0, 0);
     };
@@ -888,6 +888,14 @@ impl TradeSkillSteps<'_, '_> {
             return true;
         }
         debug!("ui_tradeskill: the opener opens skill line {line}");
+        // Soloroth: manufacture vs enchant windows are mutually exclusive (GUIDE).
+        if let Some(craft) = self.craft_open.as_deref_mut() {
+            if craft.line.is_some() {
+                craft.line = None;
+                script.set_craft(None);
+                script.fire_event("CRAFT_CLOSE", vec![]);
+            }
+        }
         open.line = Some(line);
         let unticked = crate::ui_script::UiClock::default();
         let fresh = reads.state(line, self.clock.as_deref().map_or(&unticked, |c| &c.0));
@@ -921,6 +929,14 @@ impl TradeSkillSteps<'_, '_> {
             return true;
         }
         debug!("ui_tradeskill: the opener opens the CraftFrame (line {line}, type {craft_type})");
+        // Soloroth: manufacture vs enchant windows are mutually exclusive (GUIDE).
+        if let Some(ts) = self.open.as_deref_mut() {
+            if ts.line.is_some() {
+                ts.line = None;
+                script.set_trade_skill(None);
+                script.fire_event("TRADE_SKILL_CLOSE", vec![]);
+            }
+        }
         (open.line, open.craft_type) = (Some(line), craft_type);
         // With no player to build for (`0x4f6109`), the build leaves before its signal.
         let fresh = self.craft.as_ref().and_then(|c| c.state(line, craft_type));
@@ -934,7 +950,8 @@ impl TradeSkillSteps<'_, '_> {
 
 /// `DoTradeSkill(index, count)`'s cast (`0x500314` → `TryCastSpell 0x6e5a90`), inside its call.
 /// The verb reads the held list, not the open marker (`0x5002e1`, `0x5002e9`), so a recipe still
-/// held after a close casts.
+/// held after a close casts. `count` > 1 must already be armed on the VM
+/// ([`UiScript::arm_trade_skill_repeat`]); Lua does that in the verb, native clicks before send.
 pub(crate) fn do_trade_skill(cast: &mut crate::spell::ScriptCast, spell_id: u32, count: u32) {
     debug!("ui_tradeskill: DoTradeSkill({spell_id}) ×{count}");
     let ctx = cast.targeting.context();

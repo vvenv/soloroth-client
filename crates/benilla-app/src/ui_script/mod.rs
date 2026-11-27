@@ -121,6 +121,12 @@ pub(crate) struct UiCostWanted(pub(crate) bool);
 #[derive(Resource, Default)]
 pub(crate) struct PlayerUiHover(pub(crate) Option<u32>);
 
+/// Last frame's soloroth-ui hit list (window coordinates). The input pass hit-tests this so a
+/// click on the action bar / panels does not fall through to world select or deselect — paint
+/// runs later in the frame, so native_pointer alone is too late.
+#[derive(Resource, Default)]
+pub(crate) struct NativeUiHits(pub(crate) soloroth_ui::quad::Frame);
+
 /// Who owns this frame's keys (the client's `DAT_00cf4dc8 != 0` gate), written in [`UiInput`] and
 /// read after it: a focused EditBox takes every key, a shown keyboard-enabled frame only the key
 /// it ate. Neither releases a held key: only the window deactivate (`0x514490`, from `0x493058`)
@@ -453,6 +459,7 @@ impl Plugin for UiScriptPlugin {
             .init_resource::<EguiKeyboard>()
             .init_resource::<InspectMode>()
             .init_resource::<PlayerUiHover>()
+            .init_resource::<NativeUiHits>()
             .init_resource::<UiKeyboardCapture>()
             .init_resource::<PlayerUiClickConsumed>()
             .init_resource::<PlayerUiPressConsumed>()

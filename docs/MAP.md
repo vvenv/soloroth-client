@@ -344,6 +344,7 @@
 - `WOW_NO_HULL_WELD` — benilla-world/src/terrain_stream/weld.rs
 - `WOW_NO_INDIRECT` — benilla-app/src/player/setup.rs
 - `WOW_NO_LIQUID` — benilla-world/src/liquid/mod.rs
+- `WOW_NO_LOGIN_UI` — benilla-app/src/run_mode.rs
 - `WOW_NO_MESH_PARK` — benilla-world/src/model_render/park.rs
 - `WOW_NO_MOUNT_TILT` — benilla-app/src/entities/conform.rs
 - `WOW_NO_PARTICLES` — benilla-world/src/liquid/drift.rs, benilla-world/src/particles.rs, benilla-world/src/ribbons.rs

@@ -598,7 +598,15 @@ impl Shown {
             // `0x4945b0` drops an empty text (`0x4945b4`): no event.
             MsgKind::Info | MsgKind::Error if text.is_empty() => None,
             MsgKind::Info => Some(("UI_INFO_MESSAGE", vec![ScriptValue::Str(text)])),
-            MsgKind::Error => Some(("UI_ERROR_MESSAGE", vec![ScriptValue::Str(text)])),
+            MsgKind::Error => {
+                // Soloroth native UI does not paint FrameXML UIErrorsFrame; mirror the red
+                // line into system chat so the HUD message panel (native_tee) shows it.
+                if crate::run_mode::native_ui() {
+                    sink.chat
+                        .push_event(ChatEvent::text_only(ChatEventKind::System, text.clone()));
+                }
+                Some(("UI_ERROR_MESSAGE", vec![ScriptValue::Str(text)]))
+            }
         }
     }
 }

@@ -1059,6 +1059,22 @@ fn filter_and_fold_mutators_signal_the_update_in_place() {
     assert_eq!(heard::take(&s), [format!("TRADE_SKILL_UPDATE {before}")]);
 }
 
+/// Native craft clicks arm through [`UiScript::arm_trade_skill_repeat`] (same `0x4fd770` as
+/// `DoTradeSkill` of more than one).
+#[test]
+fn arm_trade_skill_repeat_matches_do_trade_skill() {
+    use crate::script::tick::heard;
+    let mut s = UiScript::new().unwrap();
+    s.set_trade_skill(Some(state()));
+    heard::listen(&s, &["UPDATE_TRADESKILL_RECAST"], None);
+    s.arm_trade_skill_repeat(2963, 1);
+    assert!(heard::take(&s).is_empty(), "count 1 arms nothing");
+    assert_eq!(s.trade_skill_repeat(), (0, 0));
+    s.arm_trade_skill_repeat(2963, 4);
+    assert_eq!(heard::take(&s), ["UPDATE_TRADESKILL_RECAST"]);
+    assert_eq!(s.trade_skill_repeat(), (2963, 4));
+}
+
 /// `DoTradeSkill` of more than one arms the repeat and signals `UPDATE_TRADESKILL_RECAST` in place
 /// (`0x500307` → `0x4fd770`); one signals nothing. `CloseTradeSkill` disarms an armed repeat with
 /// its own signal (`0x4fd790`) ahead of `TRADE_SKILL_CLOSE` (`0x4fc884`), which fires even with

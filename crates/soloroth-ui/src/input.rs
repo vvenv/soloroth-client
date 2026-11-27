@@ -1,9 +1,12 @@
 //! Pointer / key routing into [`UiState`].
 
 use crate::product::{self, hit as phit};
-use crate::quad::{Frame, HitId};
-use crate::snapshot::Snapshot;
-use crate::state::{id, DragPayload, UiState};
+use crate::quad::{Frame, HitId, Rect};
+use crate::snapshot::{CraftRow, Snapshot};
+use crate::state::{
+    action_ui_to_wire, id, ContentDrag, DragPayload, MapMenu, PanelDrag, UnitMenu, UnitMenuKind,
+    UiState,
+};
 
 // HitId patterns below match the const ids in `state::id`.
 
@@ -12,18 +15,24 @@ use crate::state::{id, DragPayload, UiState};
 pub enum Action {
     None,
     ToggleBags,
+    /// Open bank via self banker, or close if already open.
+    ToggleBank,
     ToggleSpellbook,
     ToggleCharacter,
+    ToggleSkills,
     ToggleTalents,
     ToggleMap,
     ToggleEsc,
+    /// Submit slash / say from the Enter chat box.
+    ChatSay { text: String },
     OpenOptions,
     OpenKeybind,
     Logout,
     Quit,
     ClosePanel,
-    /// Close loot / merchant / trainer / gossip on the wire (not just the paint flag).
-    CloseNpc,
+    /// Close one NPC / profession window on the wire (`loot` / `merchant` / `trainer` /
+    /// `gossip` / `bank` / `craft`) — not just the paint flag.
+    CloseNpc(&'static str),
     ActionButton(u32),
     BagSlot(u32),
     BagPage(usize),
@@ -33,14 +42,43 @@ pub enum Action {
     Gossip(u32),
     /// Withdraw bank vault slot → backpack.
     BankSlot(u32),
-    /// Craft / tradeskill recipe index into snap.craft.
-    Craft(u32),
-    CraftAll(u32),
+    /// Place / replace a container from the bag grid onto an equipped or bank bag face.
+    BagFacePlace {
+        face_wire: u8,
+        from_page: usize,
+        from_index: u32,
+    },
+    /// Unequip a bag face into the backpack (first free).
+    BagFaceUnequip { face_wire: u8 },
+    /// Swap two bag faces (equipped ↔ equipped, or bank ↔ bank).
+    BagFaceSwap { from_wire: u8, to_wire: u8 },
+    /// Unequip a bag face into a specific bag-grid slot.
+    BagFaceToSlot {
+        face_wire: u8,
+        to_page: usize,
+        to_index: u32,
+    },
+    /// Purchase the next bank bag slot.
+    BuyBankSlot,
+    /// Craft / tradeskill recipe index into snap.craft; `count` from the qty stepper.
+    Craft { index: u32, count: u32 },
+    /// 「全部」: same as [`Self::Craft`] with `count` = materials available (clamped ≥ 1).
+    CraftAll { index: u32, count: u32 },
     /// Client-side bag sort request.
     BagSort,
     BankSort,
     Unequip(u8),
-    PlaceSpellOnBar { spell_id: u32 },
+    /// `wire_slot = None` → first empty main-bar slot; `Some` → that 0-based wire slot.
+    PlaceSpellOnBar {
+        spell_id: u32,
+        wire_slot: Option<u8>,
+    },
+    /// Place a bag item template on a 0-based wire action slot.
+    PlaceItemOnBar { entry: u32, wire_slot: u8 },
+    /// Swap/move two action buttons (0-based wire slots).
+    ActionSwap { from_wire: u8, to_wire: u8 },
+    /// Clear a 0-based wire action slot (dragged off the bar).
+    ActionClear { wire: u8 },
     KeybindSet { command: String, key: String },
     KeybindClear { command: String },
     CancelAura(u32),
@@ -51,6 +89,17 @@ pub enum Action {
         to_page: usize,
         to_index: u32,
     },
+    /// Swap / move between a bag-grid slot and a bank-grid slot.
+    BagBankSwap {
+        bag_page: usize,
+        bag_index: u32,
+        bank_index: u32,
+    },
+    /// Swap / move two bank-grid slots.
+    BankSwap {
+        from_index: u32,
+        to_index: u32,
+    },
     BagPlace {
         page: usize,
         index: u32,
@@ -59,8 +108,12 @@ pub enum Action {
         page: usize,
         index: u32,
     },
-    ToggleCombatDamage,
-    TogglePlayerGuildName,
+    /// Options: action-bar / aura hover shows spell (or item) description.
+    ToggleSpellTips,
+    /// Options: show current target HP above its head when in range.
+    ToggleTargetOverhead,
+    /// Options: fly-to-bag loot animation.
+    ToggleLootFx,
     SoundDelta(i8),
     OpenDungeon,
     OpenBots,
@@ -72,8 +125,6 @@ pub enum Action {
     OpenGm,
     TalentTab(usize),
     LearnTalent(u32),
-    ToggleAutoloot,
-    ToggleLootSpam,
     VolumeDelta(i8),
     MusicDelta(i8),
     /// Product panel button: `.say` / cast / additem (host resolves by range).
@@ -96,10 +147,10 @@ pub enum Action {
     DungeonResetAll,
     /// Toggle minimap boss-progress list (UI-only).
     DungeonProgressToggle,
+    /// Toggle Find Herbs / Find Minerals (cast when off, cancel aura when on).
+    ToggleTrack { spell_id: u32, active: bool },
     /// World map zone row index into snap.map_zones (zoom into zone).
     MapZone(usize),
-    /// `.go` to the player's current position (bookmark / self-jump).
-    MapHere,
     /// Click on map canvas: UV milli (0..1000) → host `.go xy`.
     MapClick { u_milli: u16, v_milli: u16 },
     /// Zoom world map out to continent overview.
@@ -112,9 +163,13 @@ pub enum Action {
     GlueBack,
     GlueDelete,
     GlueCreate,
+    /// Leave create back to character select (host switches glue screen).
+    GlueCreateCancel,
     /// Submit create with current glue_* fields (host reads snapshot races/classes).
     GlueCreateOk,
     GlueSelect(usize),
+    /// Push race / sex / class from UiState into the glue create booth.
+    GlueSyncCreate,
     /// Nudge create look dial: which 0..4, delta ±1.
     GlueLookNudge { which: u8, delta: i8 },
     /// Exclusive modal accept / decline / alt (soulstone).
@@ -123,25 +178,317 @@ pub enum Action {
     ModalAlt,
     /// Open inspect panel for the current target (sends CMSG_INSPECT).
     OpenInspect,
+    /// Invite the current target by name (`CMSG_GROUP_INVITE`).
+    UnitInvite,
+    /// Follow the current target (`FollowUnit("target")`).
+    UnitFollow,
     SkillsPrev,
     SkillsNext,
 }
 
-pub fn hit_test(frame: &Frame, x: f32, y: f32) -> Option<HitId> {
-    let mut best: Option<(u32, HitId)> = None;
+pub fn hit_at(frame: &Frame, x: f32, y: f32) -> Option<&crate::quad::Hit> {
+    let mut best: Option<&crate::quad::Hit> = None;
     for h in &frame.hits {
         if h.rect.contains(x, y) {
             match best {
-                Some((z, _)) if z >= h.z => {}
-                _ => best = Some((h.z, h.id)),
+                Some(b) if b.z >= h.z => {}
+                _ => best = Some(h),
             }
         }
     }
-    best.map(|(_, id)| id)
+    best
+}
+
+pub fn hit_test(frame: &Frame, x: f32, y: f32) -> Option<HitId> {
+    hit_at(frame, x, y).map(|h| h.id)
 }
 
 pub fn set_hover(state: &mut UiState, frame: &Frame, x: f32, y: f32) {
-    state.hover = hit_test(frame, x, y);
+    state.pointer = Some((x, y));
+    match hit_at(frame, x, y) {
+        Some(h) => {
+            state.hover = Some(h.id);
+            state.hover_rect = Some(h.rect);
+        }
+        None => {
+            state.hover = None;
+            state.hover_rect = None;
+        }
+    }
+}
+
+/// Hit ids that own the mouse wheel over the bottom-left message log.
+pub fn message_log_takes_wheel(id: u32) -> bool {
+    id == id::MESSAGE_LOG.0 || id == id::LOG_SCROLL_UP.0 || id == id::LOG_SCROLL_DOWN.0
+}
+
+/// One wheel notch: `up` = older lines (scroll away from bottom). Steps a few lines.
+pub fn message_log_wheel(state: &mut UiState, up: bool) {
+    const STEP: usize = 3;
+    if up {
+        state.log_scroll = state.log_scroll.saturating_add(STEP);
+    } else {
+        state.log_scroll = state.log_scroll.saturating_sub(STEP);
+    }
+}
+
+/// Hit ids that own the mouse wheel over the talent tree canvas.
+pub fn talent_takes_wheel(id: u32) -> bool {
+    id == id::TALENT_CANVAS.0
+        || id == id::TALENT_SCROLL_UP.0
+        || id == id::TALENT_SCROLL_DOWN.0
+        || (id::TALENT_NODE_BASE.0..id::TALENT_NODE_BASE.0 + 64).contains(&id)
+}
+
+/// One wheel notch over the talent tree: `up` scrolls toward the top.
+pub fn talent_wheel(state: &mut UiState, up: bool) {
+    // About half a talent row (CELL 48 + GAP 14).
+    const STEP: f32 = 31.0;
+    if up {
+        state.talent_scroll = (state.talent_scroll - STEP).max(0.0);
+    } else {
+        state.talent_scroll += STEP;
+    }
+}
+
+/// Panels that paint a ‹ › pager (wheel flips a page; talents use continuous scroll instead).
+fn is_paged_panel(key: &str) -> bool {
+    matches!(
+        key,
+        "spellbook"
+            | "skills"
+            | "craft"
+            | "keybind"
+            | "loot"
+            | "merchant"
+            | "trainer"
+            | "gossip"
+            | "dungeon"
+            | "teleport"
+            | "items"
+            | "companions"
+            | "achievements"
+    )
+}
+
+/// Pointer over a ‹ › panel claims the wheel (stops camera zoom).
+pub fn paged_panel_takes_wheel(state: &UiState, x: f32, y: f32) -> bool {
+    panel_at(state, x, y).is_some_and(is_paged_panel)
+}
+
+/// One wheel notch over a paged panel: `up` = ‹ (previous), `down` = › (next).
+pub fn paged_panel_wheel(state: &mut UiState, x: f32, y: f32, up: bool) {
+    let Some(key) = panel_at(state, x, y).map(str::to_owned) else {
+        return;
+    };
+    page_panel(state, &key, if up { -1 } else { 1 });
+}
+
+/// Route a native-UI wheel notch. Returns true when consumed (do not zoom the camera).
+pub fn try_native_wheel(state: &mut UiState, hit: Option<u32>, x: f32, y: f32, up: bool) -> bool {
+    if hit.is_some_and(message_log_takes_wheel) {
+        message_log_wheel(state, up);
+        return true;
+    }
+    if hit.is_some_and(talent_takes_wheel) {
+        talent_wheel(state, up);
+        return true;
+    }
+    if paged_panel_takes_wheel(state, x, y) {
+        paged_panel_wheel(state, x, y, up);
+        return true;
+    }
+    false
+}
+
+/// Flip one page on `key` (`dir` < 0 → prev, > 0 → next). Uses the panel under the cursor so
+/// craft / skills keep their own offsets when they share the screen with the spellbook.
+fn page_panel(state: &mut UiState, key: &str, dir: i32) {
+    match key {
+        "skills" => {
+            const STEP: usize = 8;
+            if dir < 0 {
+                state.skills_offset = state.skills_offset.saturating_sub(STEP);
+            } else {
+                state.skills_offset = state.skills_offset.saturating_add(STEP);
+            }
+        }
+        "craft" => {
+            const STEP: usize = 12;
+            if dir < 0 {
+                state.craft_offset = state.craft_offset.saturating_sub(STEP);
+            } else {
+                state.craft_offset = state.craft_offset.saturating_add(STEP);
+            }
+        }
+        "dungeon" if state.dungeon_map_tab => cycle_atlas_map(state, dir),
+        k if is_paged_panel(k) => {
+            let step = page_step_for(k);
+            if dir < 0 {
+                state.list_offset = state.list_offset.saturating_sub(step);
+            } else {
+                state.list_offset = state.list_offset.saturating_add(step);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn page_step_for(key: &str) -> usize {
+    match key {
+        "dungeon" => 12,
+        "teleport" => 14,
+        "companions" => 24,
+        "items" => crate::features::ITEMS_VISIBLE,
+        "gossip" => 16,
+        "spellbook" => SPELLBOOK_VISIBLE,
+        "achievements" => crate::features::ACH_LIST_VISIBLE,
+        "loot" | "merchant" | "trainer" => NPC_ITEM_LIST_VISIBLE,
+        "keybind" => KEYBIND_VISIBLE,
+        _ => 8,
+    }
+}
+
+/// Arrow click: scroll one painted page toward older (`up`) or newer.
+fn message_log_page(state: &mut UiState, up: bool) {
+    let page = state.log_page.max(1);
+    if up {
+        state.log_scroll = state.log_scroll.saturating_add(page);
+    } else {
+        state.log_scroll = state.log_scroll.saturating_sub(page);
+    }
+}
+
+/// Highest-z panel seat under `(x,y)`, if any.
+pub fn panel_at(state: &UiState, x: f32, y: f32) -> Option<&str> {
+    let mut best: Option<&(String, crate::quad::Rect, u32)> = None;
+    for seat in &state.panel_seats {
+        if seat.1.contains(x, y) {
+            match best {
+                Some(b) if b.2 >= seat.2 => {}
+                _ => best = Some(seat),
+            }
+        }
+    }
+    best.map(|(k, _, _)| k.as_str())
+}
+
+/// Bring the panel under `(x,y)` to the front (next paint). Returns true if a seat hit.
+pub fn raise_panel_at(state: &mut UiState, x: f32, y: f32) -> bool {
+    let Some(key) = panel_at(state, x, y).map(|k| k.to_string()) else {
+        return false;
+    };
+    state.raise_panel(&key);
+    true
+}
+
+/// Start a title-bar drag if `(x,y)` hits a painted drag bar (highest z wins).
+pub fn begin_panel_drag(state: &mut UiState, x: f32, y: f32) -> bool {
+    let mut best: Option<&(String, crate::quad::Rect, u32)> = None;
+    for bar in &state.drag_bars {
+        if bar.1.contains(x, y) {
+            match best {
+                Some(b) if b.2 >= bar.2 => {}
+                _ => best = Some(bar),
+            }
+        }
+    }
+    let Some((key, _, _)) = best else {
+        return false;
+    };
+    let key = key.clone();
+    state.raise_panel(&key);
+    let (dx, dy) = state.layout.offset(&key);
+    state.panel_drag = Some(PanelDrag {
+        key,
+        start_x: x,
+        start_y: y,
+        origin_dx: dx,
+        origin_dy: dy,
+    });
+    true
+}
+
+/// Follow the cursor while a title-bar drag is active.
+pub fn update_panel_drag(state: &mut UiState, x: f32, y: f32) {
+    let Some(drag) = state.panel_drag.clone() else {
+        return;
+    };
+    state.layout.set_offset(
+        &drag.key,
+        drag.origin_dx + (x - drag.start_x),
+        drag.origin_dy + (y - drag.start_y),
+    );
+}
+
+/// End title-bar drag; returns true if one was in progress (caller may persist layout).
+pub fn end_panel_drag(state: &mut UiState) -> bool {
+    state.panel_drag.take().is_some()
+}
+
+/// Start paperdoll well drag-rotate at pointer `x` (character or observe).
+pub fn begin_char_model_drag(state: &mut UiState, x: f32) -> bool {
+    let has_well = (state.character_open && state.char_model_rect.is_some())
+        || (state.inspect_open && state.inspect_model_rect.is_some());
+    if !has_well {
+        return false;
+    }
+    state.char_model_drag = Some(crate::state::CharModelDrag {
+        start_x: x,
+        start_facing: state.char_model_facing,
+    });
+    true
+}
+
+/// Follow horizontal pointer motion → paperdoll yaw (drag right turns the model with the drag).
+pub fn update_char_model_drag(state: &mut UiState, x: f32) {
+    let Some(drag) = state.char_model_drag.as_ref() else {
+        return;
+    };
+    // ~0.02 rad/px; drag right increases facing (CCW about +Y), so the figure follows the pointer.
+    state.char_model_facing = drag.start_facing + (x - drag.start_x) * 0.02;
+}
+
+/// End paperdoll drag-rotate; returns true if one was active.
+pub fn end_char_model_drag(state: &mut UiState) -> bool {
+    state.char_model_drag.take().is_some()
+}
+
+/// Start glue booth drag-rotate at pointer `x` (facing already seeded by the host).
+pub fn begin_glue_model_drag(state: &mut UiState, x: f32) -> bool {
+    state.glue_model_drag = Some(crate::state::CharModelDrag {
+        start_x: x,
+        start_facing: state.glue_model_facing,
+    });
+    true
+}
+
+/// Follow horizontal pointer motion → glue booth yaw (same sense as paperdoll).
+pub fn update_glue_model_drag(state: &mut UiState, x: f32) {
+    let Some(drag) = state.glue_model_drag.as_ref() else {
+        return;
+    };
+    state.glue_model_facing = drag.start_facing + (x - drag.start_x) * 0.02;
+}
+
+/// End glue booth drag-rotate; returns true if one was active.
+pub fn end_glue_model_drag(state: &mut UiState) -> bool {
+    state.glue_model_drag.take().is_some()
+}
+
+fn track_toggle(snap: &Snapshot, herbs: bool) -> Action {
+    let btn = if herbs {
+        &snap.track_herbs
+    } else {
+        &snap.track_minerals
+    };
+    if !btn.known || btn.spell_id == 0 {
+        return Action::None;
+    }
+    Action::ToggleTrack {
+        spell_id: btn.spell_id,
+        active: btn.active,
+    }
 }
 
 pub fn click(state: &mut UiState, id: HitId) -> Action {
@@ -165,23 +512,45 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             _ => Action::None,
         };
     }
+    // Unit / map context menus: row click, or dismiss on any other left click.
+    if state.unit_menu.is_some() {
+        if let Some(action) = unit_menu_click(state, id) {
+            return action;
+        }
+        state.unit_menu = None;
+    }
+    if state.map_menu.is_some() && id != phit::MAP_MENU_TELE && id != phit::MAP_MENU_ZOOM {
+        state.map_menu = None;
+    }
     match id {
         id::MODAL_ACCEPT => Action::ModalAccept,
         id::MODAL_DECLINE => Action::ModalDecline,
         id::MODAL_ALT => Action::ModalAlt,
-        id::TARGET_INSPECT => {
-            let on = !state.inspect_open;
-            state.close_all_panels();
-            state.inspect_open = on;
-            Action::OpenInspect
-        }
+        id::UNIT_MENU_INSPECT
+        | id::UNIT_MENU_INVITE
+        | id::UNIT_MENU_FOLLOW
+        | id::UNIT_MENU_RESET
+        | id::UNIT_MENU_CANCEL => unit_menu_click(state, id).unwrap_or(Action::None),
         id::SKILLS_PREV => {
-            state.skills_offset = state.skills_offset.saturating_sub(8);
+            page_panel(state, "skills", -1);
             Action::SkillsPrev
         }
         id::SKILLS_NEXT => {
-            state.skills_offset = state.skills_offset.saturating_add(8);
+            page_panel(state, "skills", 1);
             Action::SkillsNext
+        }
+        id::CRAFT_PREV => {
+            page_panel(state, "craft", -1);
+            Action::ListPrev
+        }
+        id::CRAFT_NEXT => {
+            page_panel(state, "craft", 1);
+            Action::ListNext
+        }
+        id::CRAFT_HAVE_MATS => {
+            state.craft_have_mats = !state.craft_have_mats;
+            state.craft_offset = 0;
+            Action::None
         }
         id::ESC_RESUME => {
             state.esc_open = false;
@@ -195,6 +564,8 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         id::ESC_KEYBIND => {
             state.esc_open = false;
             state.keybind_open = true;
+            state.list_offset = 0;
+            state.keybind_listen = None;
             Action::OpenKeybind
         }
         id::ESC_LOGOUT => Action::Logout,
@@ -203,10 +574,13 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             state.bags_open = !state.bags_open;
             Action::ToggleBags
         }
+        id::CMD_BANK | id::BAG_BANK => Action::ToggleBank,
         id::TOGGLE_SPELLBOOK => {
             let on = !state.spellbook_open;
             state.close_all_panels();
             state.spellbook_open = on;
+            state.spell_tab = 0;
+            state.list_offset = 0;
             Action::ToggleSpellbook
         }
         id::TOGGLE_CHARACTER => {
@@ -215,16 +589,29 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             state.character_open = on;
             Action::ToggleCharacter
         }
+        id::CHAR_MODEL | id::GLUE_MODEL => Action::None,
+        id::TOGGLE_SKILLS => {
+            let on = !state.skills_open;
+            state.close_all_panels();
+            state.skills_open = on;
+            state.skills_offset = 0;
+            Action::ToggleSkills
+        }
         id::TOGGLE_TALENTS => {
             let on = !state.talents_open;
             state.close_all_panels();
             state.talents_open = on;
+            state.talent_scroll = 0.0;
             Action::ToggleTalents
         }
         id::TOGGLE_MAP => {
             let on = !state.map_open;
             state.close_all_panels();
             state.map_open = on;
+            // Stock WorldMapFrame OnShow → SetMapToCurrentZone.
+            if on {
+                focus_map_on_player(state, snap);
+            }
             Action::ToggleMap
         }
         id::TOGGLE_MENU => {
@@ -236,40 +623,57 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             state.dungeon_progress_open = !state.dungeon_progress_open;
             Action::DungeonProgressToggle
         }
-        id::PANEL_CLOSE => {
-            let npc = npc_open(state);
-            let other = other_panel_open(state);
-            state.close_all_panels();
-            // Bag/spellbook X must not dismiss an open vendor behind them.
-            if npc && !other {
-                Action::CloseNpc
-            } else {
-                Action::ClosePanel
-            }
-        }
-        id::OPT_AUTOLOOT => Action::ToggleAutoloot,
-        id::OPT_LOOT_SPAM => Action::ToggleLootSpam,
+        id::TRACK_HERBS => track_toggle(snap, true),
+        id::TRACK_MINERALS => track_toggle(snap, false),
+        id::PANEL_CLOSE => close_one_panel(state),
+        id::PANEL_DRAG | id::PANEL_BODY => Action::None,
         id::OPT_VOL_DOWN => Action::VolumeDelta(-1),
         id::OPT_VOL_UP => Action::VolumeDelta(1),
         id::OPT_MUSIC_DOWN => Action::MusicDelta(-1),
         id::OPT_MUSIC_UP => Action::MusicDelta(1),
         id::OPT_SOUND_DOWN => Action::SoundDelta(-1),
         id::OPT_SOUND_UP => Action::SoundDelta(1),
-        id::OPT_COMBAT_TEXT => Action::ToggleCombatDamage,
-        id::OPT_GUILD_NAME => Action::TogglePlayerGuildName,
-        id::CHAR_TAB_CHAR => {
-            state.char_tab = 0;
+        id::OPT_SPELL_TIPS => Action::ToggleSpellTips,
+        id::OPT_TARGET_OVERHEAD => Action::ToggleTargetOverhead,
+        id::OPT_LOOT_FX => Action::ToggleLootFx,
+        id::CHAT_BOX => {
+            state.chat_open = true;
+            state.chat_focus = true;
             Action::None
         }
-        id::CHAR_TAB_SKILLS => {
-            state.char_tab = 1;
+        id::TALENT_SCROLL_UP => {
+            // One talent row toward the top.
+            state.talent_scroll = (state.talent_scroll - 62.0).max(0.0);
+            Action::None
+        }
+        id::TALENT_SCROLL_DOWN => {
+            state.talent_scroll += 62.0;
+            Action::None
+        }
+        id::TALENT_CANVAS => Action::None,
+        id::LOG_SCROLL_UP => {
+            message_log_page(state, true);
+            Action::None
+        }
+        id::LOG_SCROLL_DOWN => {
+            message_log_page(state, false);
+            Action::None
+        }
+        id::MESSAGE_LOG => Action::None,
+        HitId(v) if (id::SPELL_TAB_BASE.0..id::SPELL_TAB_BASE.0 + 16).contains(&v) => {
+            state.spell_tab = (v - id::SPELL_TAB_BASE.0) as usize;
+            state.list_offset = 0;
             Action::None
         }
         id::UNIT_PLAYER => unit_select_action(&snap.player),
         id::UNIT_TARGET => unit_select_action(&snap.target),
+        id::UNIT_TARGETTARGET => unit_select_action(&snap.targettarget),
         id::UNIT_PET => unit_select_action(&snap.pet),
         HitId(v) if (id::UNIT_PARTY_BASE.0..id::UNIT_PARTY_BASE.0 + 4).contains(&v) => {
             party_select_action(&snap.party, (v - id::UNIT_PARTY_BASE.0) as usize)
+        }
+        HitId(v) if (id::UNIT_PARTY_TARGET_BASE.0..id::UNIT_PARTY_TARGET_BASE.0 + 4).contains(&v) => {
+            party_select_action(&snap.party_targets, (v - id::UNIT_PARTY_TARGET_BASE.0) as usize)
         }
         HitId(v) if (id::EQUIP_BASE.0..id::EQUIP_BASE.0 + 19).contains(&v) => {
             Action::Unequip((v - id::EQUIP_BASE.0) as u8)
@@ -278,12 +682,38 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             Action::CancelAura(v - id::AURA_BASE.0)
         }
         id if id == id::BANK_SORT => Action::BankSort,
-        HitId(v) if (id::CRAFT_ALL_BASE.0..id::CRAFT_ALL_BASE.0 + 48).contains(&v) => {
-            Action::CraftAll(v - id::CRAFT_ALL_BASE.0 + state.list_offset as u32)
+        HitId(v) if (id::CRAFT_QTY_DOWN_BASE.0..id::CRAFT_QTY_DOWN_BASE.0 + 48).contains(&v) => {
+            let vis = (v - id::CRAFT_QTY_DOWN_BASE.0) as usize;
+            if let Some(row) = craft_row_at(state, snap, vis).filter(|r| !r.is_header) {
+                state.nudge_craft_qty(row.spell_id, row.num_available, -1);
+            }
+            Action::None
         }
+        HitId(v) if (id::CRAFT_QTY_UP_BASE.0..id::CRAFT_QTY_UP_BASE.0 + 48).contains(&v) => {
+            let vis = (v - id::CRAFT_QTY_UP_BASE.0) as usize;
+            if let Some(row) = craft_row_at(state, snap, vis).filter(|r| !r.is_header) {
+                state.nudge_craft_qty(row.spell_id, row.num_available, 1);
+            }
+            Action::None
+        }
+        HitId(v) if (id::CRAFT_ALL_BASE.0..id::CRAFT_ALL_BASE.0 + 48).contains(&v) => {
+            let vis = (v - id::CRAFT_ALL_BASE.0) as usize;
+            match craft_snap_index(state, snap, vis) {
+                Some(index) => match snap.craft.get(index) {
+                    Some(row) if !row.is_header && row.spell_id != 0 => Action::CraftAll {
+                        index: index as u32,
+                        count: row.num_available.max(1),
+                    },
+                    _ => Action::None,
+                },
+                None => Action::None,
+            }
+        }
+        // Recipe body is hover-only (product tip); craft still goes through 「制造」.
+        HitId(v) if (id::CRAFT_ROW_BASE.0..id::CRAFT_ROW_BASE.0 + 48).contains(&v) => Action::None,
         HitId(v) if (id::KEYBIND_ROW_BASE.0..id::KEYBIND_ROW_BASE.0 + 64).contains(&v) => {
-            let row = (v - id::KEYBIND_ROW_BASE.0) as usize;
-            state.keybind_listen = Some(row);
+            let vis = (v - id::KEYBIND_ROW_BASE.0) as usize;
+            state.keybind_listen = Some(keybind_list_offset(state, snap) + vis);
             Action::None
         }
         id::CMD_DUNGEON => {
@@ -338,6 +768,10 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             let on = !state.achievements_open;
             state.close_all_panels();
             state.achievements_open = on;
+            if on {
+                state.ach_cat = 0;
+                state.list_offset = 0;
+            }
             Action::OpenAchievements
         }
         id::CMD_GM => {
@@ -347,11 +781,11 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             Action::OpenGm
         }
         id::LIST_PREV => {
-            state.list_offset = state.list_offset.saturating_sub(page_step(state));
+            page_panel(state, list_pager_key(state), -1);
             Action::ListPrev
         }
         id::LIST_NEXT => {
-            state.list_offset = state.list_offset.saturating_add(page_step(state));
+            page_panel(state, list_pager_key(state), 1);
             Action::ListNext
         }
         id::COMP_TAB_PET => {
@@ -368,7 +802,8 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         id::GLUE_BACK => {
             if state.glue_create {
                 state.glue_create = false;
-                Action::None
+                state.glue_name_focus = false;
+                Action::GlueCreateCancel
             } else {
                 Action::GlueBack
             }
@@ -387,22 +822,50 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         id::GLUE_SEX_M => {
             state.glue_sex = 0;
             reset_glue_look(state);
-            Action::None
+            Action::GlueSyncCreate
         }
         id::GLUE_SEX_F => {
             state.glue_sex = 1;
             reset_glue_look(state);
-            Action::None
+            Action::GlueSyncCreate
+        }
+        id::GLUE_FACTION_A => {
+            if state.glue_faction != 0 {
+                state.glue_faction = 0;
+                pick_glue_race_for_faction(state, snap, true);
+                reset_glue_look(state);
+                Action::GlueSyncCreate
+            } else {
+                Action::None
+            }
+        }
+        id::GLUE_FACTION_H => {
+            if state.glue_faction != 1 {
+                state.glue_faction = 1;
+                pick_glue_race_for_faction(state, snap, false);
+                reset_glue_look(state);
+                Action::GlueSyncCreate
+            } else {
+                Action::None
+            }
         }
         HitId(v) if (id::GLUE_RACE_BASE.0..id::GLUE_RACE_BASE.0 + 16).contains(&v) => {
-            state.glue_race_i = (v - id::GLUE_RACE_BASE.0) as usize;
+            let i = (v - id::GLUE_RACE_BASE.0) as usize;
+            state.glue_race_i = i;
+            if let Some(race) = snap.create_races.get(i) {
+                state.glue_faction = if race.faction.eq_ignore_ascii_case("Horde") {
+                    1
+                } else {
+                    0
+                };
+            }
             state.glue_class_i = 0;
             reset_glue_look(state);
-            Action::None
+            Action::GlueSyncCreate
         }
         HitId(v) if (id::GLUE_CLASS_BASE.0..id::GLUE_CLASS_BASE.0 + 16).contains(&v) => {
             state.glue_class_i = (v - id::GLUE_CLASS_BASE.0) as usize;
-            Action::None
+            Action::GlueSyncCreate
         }
         HitId(v) if (id::GLUE_LOOK_BASE.0..id::GLUE_LOOK_BASE.0 + 10).contains(&v) => {
             let i = (v - id::GLUE_LOOK_BASE.0) as u8;
@@ -411,16 +874,34 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             nudge_glue_look(state, which, delta);
             Action::GlueLookNudge { which, delta }
         }
-        HitId(v) if (id::ACTION_BASE.0..id::ACTION_BASE.0 + 24).contains(&v) => {
-            Action::ActionButton(v - id::ACTION_BASE.0)
+        // Craft 「制造」 before bag/action ranges; ids live at 1350+ (not under glue look).
+        HitId(v) if (id::CRAFT_BASE.0..id::CRAFT_BASE.0 + 48).contains(&v) => {
+            let vis = (v - id::CRAFT_BASE.0) as usize;
+            match craft_snap_index(state, snap, vis) {
+                Some(index) => match snap.craft.get(index) {
+                    Some(row) if !row.is_header && row.spell_id != 0 => {
+                        let count = state.craft_qty(row.spell_id, row.num_available);
+                        Action::Craft {
+                            index: index as u32,
+                            count,
+                        }
+                    }
+                    _ => Action::None,
+                },
+                None => Action::None,
+            }
         }
-        HitId(v) if (id::BAG_BASE.0..id::BAG_BASE.0 + 128).contains(&v) => {
+        HitId(v) if (id::ACTION_BASE.0..id::ACTION_BASE.0 + id::ACTION_SLOT_COUNT).contains(&v) => {
+            let ui_i = v - id::ACTION_BASE.0;
+            if let Some(drag) = state.drag.take() {
+                state.drag_icon = None;
+                return drop_on_action(state, drag, ui_i, snap);
+            }
+            // Host `native_press_slot` keys the wire ActionButton slot.
+            Action::ActionButton(u32::from(action_ui_to_wire(ui_i)))
+        }
+        HitId(v) if (id::BAG_BASE.0..id::BAG_BASE.0 + id::BAG_SLOT_COUNT).contains(&v) => {
             bag_left_click(state, v - id::BAG_BASE.0, snap)
-        }
-        HitId(v) if (id::BAG_PAGE_BASE.0..id::BAG_PAGE_BASE.0 + 5).contains(&v) => {
-            let page = (v - id::BAG_PAGE_BASE.0) as usize;
-            state.bag_page = page;
-            Action::BagPage(page)
         }
         HitId(v) if (id::BAG_FILTER_BASE.0..id::BAG_FILTER_BASE.0 + 5).contains(&v) => {
             let f = (v - id::BAG_FILTER_BASE.0) as u8;
@@ -428,22 +909,35 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             Action::BagFilter(f)
         }
         HitId(v) if (id::LOOT_BASE.0..id::LOOT_BASE.0 + 64).contains(&v) => {
-            Action::Loot(v - id::LOOT_BASE.0 + state.list_offset as u32)
+            Action::Loot(v - id::LOOT_BASE.0 + npc_item_list_offset(state, snap.loot.len()) as u32)
         }
         HitId(v) if (id::MERCHANT_BASE.0..id::MERCHANT_BASE.0 + 64).contains(&v) => {
-            Action::Merchant(v - id::MERCHANT_BASE.0 + state.list_offset as u32)
+            Action::Merchant(
+                v - id::MERCHANT_BASE.0 + npc_item_list_offset(state, snap.merchant.len()) as u32,
+            )
         }
         HitId(v) if (id::TRAINER_BASE.0..id::TRAINER_BASE.0 + 64).contains(&v) => {
-            Action::Trainer(v - id::TRAINER_BASE.0 + state.list_offset as u32)
+            Action::Trainer(
+                v - id::TRAINER_BASE.0 + npc_item_list_offset(state, snap.trainer.len()) as u32,
+            )
         }
         HitId(v) if (id::GOSSIP_BASE.0..id::GOSSIP_BASE.0 + 32).contains(&v) => {
-            Action::Gossip(v - id::GOSSIP_BASE.0 + state.list_offset as u32)
+            // Match paint's clamp — raw list_offset can overshoot after › on a short menu.
+            let max_off = snap.gossip.len().saturating_sub(16);
+            let off = state.list_offset.min(max_off);
+            Action::Gossip(v - id::GOSSIP_BASE.0 + off as u32)
         }
-        HitId(v) if (id::BANK_BASE.0..id::BANK_BASE.0 + 48).contains(&v) => {
-            Action::BankSlot(v - id::BANK_BASE.0)
+        HitId(v) if (id::BANK_BASE.0..id::BANK_BASE.0 + id::BANK_SLOT_COUNT).contains(&v) => {
+            bank_left_click(state, v - id::BANK_BASE.0, snap)
         }
-        HitId(v) if (id::CRAFT_BASE.0..id::CRAFT_BASE.0 + 48).contains(&v) => {
-            Action::Craft(v - id::CRAFT_BASE.0 + state.list_offset as u32)
+        HitId(v) if (id::BAG_FACE_BASE.0..id::BAG_FACE_BASE.0 + id::BAG_FACE_COUNT).contains(&v) => {
+            bag_face_click(state, (v - id::BAG_FACE_BASE.0) as usize, snap, false)
+        }
+        HitId(v)
+            if (id::BANK_BAG_FACE_BASE.0..id::BANK_BAG_FACE_BASE.0 + id::BANK_BAG_FACE_COUNT)
+                .contains(&v) =>
+        {
+            bag_face_click(state, (v - id::BANK_BAG_FACE_BASE.0) as usize, snap, true)
         }
         id if id == id::BAG_SORT => Action::BagSort,
         HitId(v) if (id::GLUE_CHAR_BASE.0..id::GLUE_CHAR_BASE.0 + 32).contains(&v) => {
@@ -454,6 +948,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         HitId(v) if (id::TALENT_TAB_BASE.0..id::TALENT_TAB_BASE.0 + 8).contains(&v) => {
             let tab = (v - id::TALENT_TAB_BASE.0) as usize;
             state.talent_tab = tab;
+            state.talent_scroll = 0.0;
             Action::TalentTab(tab)
         }
         HitId(v) if (id::TALENT_NODE_BASE.0..id::TALENT_NODE_BASE.0 + 64).contains(&v) => {
@@ -470,14 +965,6 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             invalidate_item_hits(state);
             Action::None
         }
-        id if id == phit::ITEM_QTY_DOWN => {
-            state.item_count = state.item_count.saturating_sub(1).max(1);
-            Action::None
-        }
-        id if id == phit::ITEM_QTY_UP => {
-            state.item_count = (state.item_count + 1).min(200);
-            Action::None
-        }
         id if id == phit::ITEM_USABLE => {
             state.item_usable = !state.item_usable;
             state.list_offset = 0;
@@ -492,16 +979,27 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         HitId(v) if (phit::ITEM_RESULT.0..phit::ITEM_RESULT.0 + 32).contains(&v) => {
             let i = (v - phit::ITEM_RESULT.0) as usize + state.list_offset;
-            item_add_at(state, i, false)
+            item_add_at(state, i)
         }
         id if id == phit::DUNGEON_TAB_LIST => {
             state.dungeon_map_tab = false;
+            state.atlas_line = None;
             state.list_offset = 0;
             Action::None
         }
         id if id == phit::DUNGEON_TAB_MAP => {
             state.dungeon_map_tab = true;
+            state.atlas_line = None;
             state.list_offset = 0;
+            Action::None
+        }
+        id if id == phit::ATLAS_LOOT_BACK => {
+            state.atlas_line = None;
+            Action::None
+        }
+        HitId(v) if (phit::ATLAS_LINE_BASE.0..phit::ATLAS_LINE_BASE.0 + 64).contains(&v) => {
+            let i = (v - phit::ATLAS_LINE_BASE.0) as usize;
+            state.atlas_line = Some(i);
             Action::None
         }
         id if id == phit::TELE_SEARCH => {
@@ -533,23 +1031,39 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             click_tele_result(state, row, false)
         }
         HitId(v) if (phit::MAP_CONT_BASE.0..phit::MAP_CONT_BASE.0 + 8).contains(&v) => {
-            state.map_continent = (v - phit::MAP_CONT_BASE.0) as usize;
-            state.map_zone = None;
+            // Tab 0 = Azeroth world sheet; 1.. = continents.
+            let tab = (v - phit::MAP_CONT_BASE.0) as usize;
+            state.map_menu = None;
             state.list_offset = 0;
+            if tab == 0 {
+                state.map_world = true;
+                state.map_zone = None;
+            } else {
+                state.map_world = false;
+                state.map_continent = tab - 1;
+                state.map_zone = None;
+            }
             Action::None
         }
         HitId(v) if (phit::MAP_ZONE_BASE.0..phit::MAP_ZONE_BASE.0 + 32).contains(&v) => {
             let i = (v - phit::MAP_ZONE_BASE.0) as usize + state.list_offset;
+            state.map_world = false;
             state.map_zone = Some(i);
+            state.map_menu = None;
             Action::MapZone(i)
         }
-        id if id == phit::MAP_HERE => Action::MapHere,
         id if id == phit::MAP_ZOOM_OUT => {
+            state.map_world = true;
             state.map_zone = None;
+            state.map_menu = None;
             Action::MapZoomOut
         }
-        id if id == phit::MAP_CANVAS => {
-            if let Some((u, v)) = state.map_click_uv {
+        // Left-click canvas: drill into a zone under the UV, or open the ops menu at leaf.
+        id if id == phit::MAP_CANVAS => map_canvas_left(state, snap),
+        id if id == phit::MAP_MENU_TELE => {
+            let uv = state.map_menu.as_ref().and_then(|m| m.uv);
+            state.map_menu = None;
+            if let Some((u, v)) = uv {
                 Action::MapClick {
                     u_milli: (u.clamp(0.0, 1.0) * 1000.0) as u16,
                     v_milli: (v.clamp(0.0, 1.0) * 1000.0) as u16,
@@ -558,11 +1072,18 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
                 Action::None
             }
         }
+        id if id == phit::MAP_MENU_ZOOM => {
+            state.map_world = true;
+            state.map_zone = None;
+            state.map_menu = None;
+            Action::MapZoomOut
+        }
         HitId(v) if (phit::ATLAS_SELECT_BASE.0..phit::ATLAS_SELECT_BASE.0 + 64).contains(&v) => {
             let i = (v - phit::ATLAS_SELECT_BASE.0) as usize;
             if let Some(d) = product::DUNGEONS.get(i) {
                 if let Some(m) = product::atlas_for_dungeon_zh(d.zh) {
                     state.atlas_key = m.key.to_string();
+                    state.atlas_line = None;
                 }
             }
             Action::None
@@ -576,54 +1097,564 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
                 Action::None
             }
         }
+        // Achievement rows: hover tip only (no click expand).
+        HitId(v) if (phit::ACH_ROW_BASE.0..phit::ACH_ROW_BASE.0 + 16).contains(&v) => {
+            Action::None
+        }
         HitId(v) if (phit::SPELL_CAST.0..phit::SPELL_CAST.0 + 32).contains(&v) => {
-            let row = (v - phit::SPELL_CAST.0) as usize + state.list_offset;
-            Action::FeatCmd(phit::SPELL_CAST.0 + row as u32)
+            let vis = (v - phit::SPELL_CAST.0) as usize;
+            let idx = spell_abs_index(state, snap, vis);
+            Action::FeatCmd(phit::SPELL_CAST.0 + idx as u32)
         }
         HitId(v) if (phit::BOTS.0..phit::ACH_SYNC.0 + 1).contains(&v) => Action::FeatCmd(v),
         _ => Action::None,
     }
 }
 
-/// Shift-click a spellbook visible row → action bar placement.
+/// Spells painted in the spellbook grid (must match [`crate::panels`] paint: 6×2).
+pub const SPELLBOOK_VISIBLE: usize = 12;
+
+fn spell_tab_offset(state: &UiState, snap: &Snapshot) -> usize {
+    let tab = state.spell_tab.min(snap.spell_tabs.len().saturating_sub(1));
+    snap.spell_tabs.get(tab).map(|t| t.offset).unwrap_or(0)
+}
+
+/// Clamped page offset for the active spellbook tab — paint, hover tip, and cast
+/// must all use this. Raw [`UiState::list_offset`] can overshoot after › clicks
+/// (page step used to exceed the visible window), which made row N's tip/cast
+/// resolve to a later tab's spell while the list still showed the clamped page.
+pub fn spellbook_list_offset(state: &UiState, snap: &Snapshot) -> usize {
+    let tab = state.spell_tab.min(snap.spell_tabs.len().saturating_sub(1));
+    let slice_len = snap
+        .spell_tabs
+        .get(tab)
+        .map(|t| t.count)
+        .unwrap_or(snap.spells.len());
+    let max_off = slice_len.saturating_sub(SPELLBOOK_VISIBLE);
+    state.list_offset.min(max_off)
+}
+
+/// Visible rows in the merchant / loot / trainer two-column list (`panels::item_list`).
+pub const NPC_ITEM_LIST_VISIBLE: usize = 12;
+
+/// Clamped page offset for merchant / loot / trainer — paint, hover tip, and buy/take/train
+/// must all use this. `list_offset` is shared with spellbook / items / …, so a leftover page
+/// from another window would otherwise miss the tip (and click the wrong row).
+pub fn npc_item_list_offset(state: &UiState, total: usize) -> usize {
+    let max_off = total.saturating_sub(NPC_ITEM_LIST_VISIBLE);
+    state.list_offset.min(max_off)
+}
+
+/// Indices into `snap.craft` for the painted list (`craft_have_mats` drops short recipes).
+/// Headers stay only when their band still has a craftable row.
+pub fn craft_view_indices(craft: &[CraftRow], have_mats_only: bool) -> Vec<usize> {
+    if !have_mats_only {
+        return (0..craft.len()).collect();
+    }
+    let mut out = Vec::with_capacity(craft.len());
+    let mut i = 0;
+    while i < craft.len() {
+        if craft[i].is_header {
+            let mut j = i + 1;
+            let mut any = false;
+            while j < craft.len() && !craft[j].is_header {
+                if craft[j].available {
+                    any = true;
+                    break;
+                }
+                j += 1;
+            }
+            if any {
+                out.push(i);
+                j = i + 1;
+                while j < craft.len() && !craft[j].is_header {
+                    if craft[j].available {
+                        out.push(j);
+                    }
+                    j += 1;
+                }
+                i = j;
+            } else {
+                i += 1;
+                while i < craft.len() && !craft[i].is_header {
+                    i += 1;
+                }
+            }
+        } else {
+            if craft[i].available {
+                out.push(i);
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `snap.craft` index for a painted craft row (`visual` = hit slot 0..VIS).
+pub fn craft_snap_index(state: &UiState, snap: &Snapshot, visual: usize) -> Option<usize> {
+    let view = craft_view_indices(&snap.craft, state.craft_have_mats);
+    view.get(state.craft_offset + visual).copied()
+}
+
+fn craft_row_at<'a>(state: &UiState, snap: &'a Snapshot, visual: usize) -> Option<&'a CraftRow> {
+    craft_snap_index(state, snap, visual).and_then(|i| snap.craft.get(i))
+}
+
+fn spell_abs_index(state: &UiState, snap: &Snapshot, visible_row: usize) -> usize {
+    spell_tab_offset(state, snap) + spellbook_list_offset(state, snap) + visible_row
+}
+
+/// Pixel move before a left-press becomes a cursor drag.
+const CONTENT_DRAG_PX: f32 = 8.0;
+
+/// Shift-click a spellbook visible row → action bar placement; plain click casts.
 pub fn spellbook_click(state: &UiState, visible_row: usize, shift: bool, snap: &Snapshot) -> Action {
-    let idx = state.list_offset + visible_row;
+    let idx = spell_abs_index(state, snap, visible_row);
     let Some(sp) = snap.spells.get(idx) else {
         return Action::None;
     };
     if shift {
         Action::PlaceSpellOnBar {
             spell_id: sp.spell_id,
+            wire_slot: None,
         }
     } else {
         Action::FeatCmd(phit::SPELL_CAST.0 + idx as u32)
     }
 }
 
-pub fn bag_right_click(state: &mut UiState, index: u32, snap: &Snapshot) -> Action {
-    if bag_slot_empty(state, snap, index) {
-        state.drag = None;
+/// Right-click a spellbook row → hold spell on the cursor for action-bar drop.
+pub fn spellbook_pickup(state: &mut UiState, visible_row: usize, snap: &Snapshot) -> Action {
+    let idx = spell_abs_index(state, snap, visible_row);
+    let Some(sp) = snap.spells.get(idx) else {
+        return Action::None;
+    };
+    if sp.spell_id == 0 {
         return Action::None;
     }
-    state.drag = Some(DragPayload::Bag {
-        page: state.bag_page,
-        index,
-    });
+    set_drag(state, DragPayload::Spell(sp.spell_id), sp.icon.clone());
     Action::None
 }
 
-pub fn bag_shift_click(state: &UiState, index: u32) -> Action {
-    Action::BagSplit {
-        page: state.bag_page,
-        index,
+/// Right-click a bag slot → use / auto-store (equip, sell, bank deposit, …), like classic.
+/// With an item already on the cursor, place / swap instead.
+pub fn bag_right_click(state: &mut UiState, index: u32, snap: &Snapshot) -> Action {
+    if state.drag.is_some() {
+        return bag_left_click(state, index, snap);
     }
+    if bag_slot_empty(state, snap, index) {
+        return Action::None;
+    }
+    Action::BagSlot(index)
+}
+
+/// Right-click a bank slot → withdraw to backpack. Cursor hold places / swaps instead.
+pub fn bank_right_click(state: &mut UiState, index: u32, snap: &Snapshot) -> Action {
+    if state.drag.is_some() {
+        return bank_left_click(state, index, snap);
+    }
+    if bank_slot_empty(snap, index) {
+        return Action::None;
+    }
+    Action::BankSlot(index)
+}
+
+/// Right-click an occupied bag / bank-bag face → unequip into the backpack (first free).
+pub fn bag_face_right_click(state: &mut UiState, index: usize, snap: &Snapshot, bank: bool) -> Action {
+    if state.drag.is_some() {
+        return bag_face_click(state, index, snap, bank);
+    }
+    let Some(face) = bag_face_at(snap, index, bank) else {
+        return Action::None;
+    };
+    if face.empty || !face.purchased {
+        return Action::None;
+    }
+    Action::BagFaceUnequip {
+        face_wire: face.wire_slot,
+    }
+}
+
+/// Right-click an occupied action slot → hold it for move/swap/clear.
+pub fn action_pickup(state: &mut UiState, ui_i: u32, snap: &Snapshot) -> Action {
+    let Some(a) = snap.actions.get(ui_i as usize) else {
+        return Action::None;
+    };
+    if a.icon.is_none() {
+        return Action::None;
+    }
+    set_drag(
+        state,
+        DragPayload::Action {
+            wire: action_ui_to_wire(ui_i),
+        },
+        a.icon.clone(),
+    );
+    Action::None
+}
+
+fn set_drag(state: &mut UiState, payload: DragPayload, icon: Option<String>) {
+    state.content_drag = None;
+    state.drag = Some(payload);
+    state.drag_icon = icon;
+}
+
+fn clear_drag(state: &mut UiState) {
+    state.drag = None;
+    state.drag_icon = None;
+    state.content_drag = None;
+}
+
+/// Start a left-button content drag if `id` is a spell / bag / action source.
+///
+/// Returns true when the host should wait for move/release instead of firing a click.
+pub fn try_begin_content_drag(
+    state: &mut UiState,
+    id: HitId,
+    x: f32,
+    y: f32,
+    shift: bool,
+    snap: &Snapshot,
+) -> bool {
+    if state.drag.is_some() || state.content_drag.is_some() || state.panel_drag.is_some() {
+        return false;
+    }
+    // Shift shortcuts skip drag: spell → first empty bar slot; bag → split stack.
+    if shift
+        && (spellbook_visible_row(id).is_some()
+            || (id::BAG_BASE.0..id::BAG_BASE.0 + id::BAG_SLOT_COUNT).contains(&id.0))
+    {
+        return false;
+    }
+    let (payload, icon) = match content_drag_source(state, id, snap) {
+        Some(v) => v,
+        None => return false,
+    };
+    state.content_drag = Some(ContentDrag {
+        payload,
+        icon,
+        start_x: x,
+        start_y: y,
+        active: false,
+        source_hit: id,
+        shift,
+    });
+    true
+}
+
+fn spellbook_visible_row(id: HitId) -> Option<usize> {
+    if (phit::SPELL_CAST.0..phit::SPELL_CAST.0 + 32).contains(&id.0) {
+        Some((id.0 - phit::SPELL_CAST.0) as usize)
+    } else {
+        None
+    }
+}
+
+fn content_drag_source(
+    state: &UiState,
+    id: HitId,
+    snap: &Snapshot,
+) -> Option<(DragPayload, Option<String>)> {
+    if let Some(row) = spellbook_visible_row(id) {
+        let idx = spell_abs_index(state, snap, row);
+        let sp = snap.spells.get(idx)?;
+        if sp.spell_id == 0 {
+            return None;
+        }
+        return Some((DragPayload::Spell(sp.spell_id), sp.icon.clone()));
+    }
+    if (id::BAG_BASE.0..id::BAG_BASE.0 + id::BAG_SLOT_COUNT).contains(&id.0) {
+        // Item-target spells (Disenchant …) take the left-click as a bind, not a drag.
+        if snap.wants_item_target {
+            return None;
+        }
+        let index = id.0 - id::BAG_BASE.0;
+        let slot = snap.bag.get(index as usize)?;
+        if slot.empty || slot.entry == 0 {
+            return None;
+        }
+        return Some((
+            DragPayload::Bag { page: 0, index },
+            slot.icon.clone(),
+        ));
+    }
+    if (id::BANK_BASE.0..id::BANK_BASE.0 + id::BANK_SLOT_COUNT).contains(&id.0) {
+        let index = id.0 - id::BANK_BASE.0;
+        let slot = snap.bank.get(index as usize)?;
+        if slot.empty || slot.entry == 0 {
+            return None;
+        }
+        return Some((DragPayload::Bank { index }, slot.icon.clone()));
+    }
+    if (id::BAG_FACE_BASE.0..id::BAG_FACE_BASE.0 + id::BAG_FACE_COUNT).contains(&id.0) {
+        let i = (id.0 - id::BAG_FACE_BASE.0) as usize;
+        let face = snap.bag_faces.get(i)?;
+        if face.empty || !face.purchased {
+            return None;
+        }
+        return Some((
+            DragPayload::BagFace {
+                wire_slot: face.wire_slot,
+            },
+            face.icon.clone(),
+        ));
+    }
+    if (id::BANK_BAG_FACE_BASE.0..id::BANK_BAG_FACE_BASE.0 + id::BANK_BAG_FACE_COUNT)
+        .contains(&id.0)
+    {
+        let i = (id.0 - id::BANK_BAG_FACE_BASE.0) as usize;
+        let face = snap.bank_bag_faces.get(i)?;
+        if face.empty || !face.purchased {
+            return None;
+        }
+        return Some((
+            DragPayload::BagFace {
+                wire_slot: face.wire_slot,
+            },
+            face.icon.clone(),
+        ));
+    }
+    if (id::ACTION_BASE.0..id::ACTION_BASE.0 + id::ACTION_SLOT_COUNT).contains(&id.0) {
+        let ui_i = id.0 - id::ACTION_BASE.0;
+        let a = snap.actions.get(ui_i as usize)?;
+        if a.icon.is_none() {
+            return None;
+        }
+        return Some((
+            DragPayload::Action {
+                wire: action_ui_to_wire(ui_i),
+            },
+            a.icon.clone(),
+        ));
+    }
+    None
+}
+
+/// Follow the pointer; promote to a held [`UiState::drag`] past the move threshold.
+pub fn update_content_drag(state: &mut UiState, x: f32, y: f32) {
+    state.pointer = Some((x, y));
+    let Some(drag) = state.content_drag.as_mut() else {
+        return;
+    };
+    if drag.active {
+        return;
+    }
+    let dx = x - drag.start_x;
+    let dy = y - drag.start_y;
+    if dx * dx + dy * dy < CONTENT_DRAG_PX * CONTENT_DRAG_PX {
+        return;
+    }
+    drag.active = true;
+    state.drag = Some(drag.payload.clone());
+    state.drag_icon = drag.icon.clone();
+}
+
+/// Finish a left-button content drag: drop on an action slot, keep cursor hold, or click-activate.
+pub fn end_content_drag(state: &mut UiState, frame: &Frame, x: f32, y: f32, snap: &Snapshot) -> Action {
+    state.pointer = Some((x, y));
+    let Some(pending) = state.content_drag.take() else {
+        return Action::None;
+    };
+    if pending.active {
+        if let Some(id) = hit_test(frame, x, y) {
+            if (id::ACTION_BASE.0..id::ACTION_BASE.0 + id::ACTION_SLOT_COUNT).contains(&id.0) {
+                let ui_i = id.0 - id::ACTION_BASE.0;
+                clear_drag(state);
+                return drop_on_action(state, pending.payload, ui_i, snap);
+            }
+            if (id::BAG_FACE_BASE.0..id::BAG_FACE_BASE.0 + id::BAG_FACE_COUNT).contains(&id.0)
+                || (id::BANK_BAG_FACE_BASE.0
+                    ..id::BANK_BAG_FACE_BASE.0 + id::BANK_BAG_FACE_COUNT)
+                    .contains(&id.0)
+            {
+                state.drag = Some(pending.payload);
+                state.drag_icon = pending.icon;
+                let bank = id.0 >= id::BANK_BAG_FACE_BASE.0;
+                let idx = if bank {
+                    (id.0 - id::BANK_BAG_FACE_BASE.0) as usize
+                } else {
+                    (id.0 - id::BAG_FACE_BASE.0) as usize
+                };
+                return bag_face_click(state, idx, snap, bank);
+            }
+            if (id::BAG_BASE.0..id::BAG_BASE.0 + id::BAG_SLOT_COUNT).contains(&id.0) {
+                state.drag = Some(pending.payload);
+                state.drag_icon = pending.icon;
+                return bag_left_click(state, id.0 - id::BAG_BASE.0, snap);
+            }
+            if (id::BANK_BASE.0..id::BANK_BASE.0 + id::BANK_SLOT_COUNT).contains(&id.0) {
+                state.drag = Some(pending.payload);
+                state.drag_icon = pending.icon;
+                return bank_left_click(state, id.0 - id::BANK_BASE.0, snap);
+            }
+        }
+        // Released off the bars: action pickups clear the source (classic drag-off);
+        // spell/bag stay on the cursor for a later click-drop.
+        match pending.payload {
+            DragPayload::Action { wire } => {
+                clear_drag(state);
+                Action::ActionClear { wire }
+            }
+            other => {
+                state.drag = Some(other);
+                state.drag_icon = pending.icon;
+                Action::None
+            }
+        }
+    } else {
+        // No real drag — treat as a normal click on the source.
+        dispatch_source_click(state, pending.source_hit, pending.shift, snap)
+    }
+}
+
+fn dispatch_source_click(state: &mut UiState, id: HitId, shift: bool, snap: &Snapshot) -> Action {
+    if let Some(row) = spellbook_visible_row(id) {
+        return spellbook_click(state, row, shift, snap);
+    }
+    click_snap(state, id, snap)
+}
+
+fn drop_on_action(state: &mut UiState, drag: DragPayload, ui_i: u32, snap: &Snapshot) -> Action {
+    let wire = action_ui_to_wire(ui_i);
+    match drag {
+        DragPayload::Spell(spell_id) => Action::PlaceSpellOnBar {
+            spell_id,
+            wire_slot: Some(wire),
+        },
+        DragPayload::Bag { page: _, index } => {
+            let entry = snap
+                .bag
+                .get(index as usize)
+                .map(|s| s.entry)
+                .unwrap_or(0);
+            if entry == 0 {
+                Action::None
+            } else {
+                Action::PlaceItemOnBar {
+                    entry,
+                    wire_slot: wire,
+                }
+            }
+        }
+        DragPayload::Action { wire: from } => {
+            if from == wire {
+                Action::None
+            } else {
+                Action::ActionSwap {
+                    from_wire: from,
+                    to_wire: wire,
+                }
+            }
+        }
+        DragPayload::Equip(_) | DragPayload::BagFace { .. } | DragPayload::Bank { .. } => {
+            // Equip / bag faces / bank stay a bag/character concern; ignore on the bar.
+            let _ = state;
+            Action::None
+        }
+    }
+}
+
+/// ITEM_CLASS_CONTAINER (1) or ITEM_CLASS_QUIVER (11) — both go on bag faces.
+fn is_bag_item(slot: &crate::snapshot::BagSlot) -> bool {
+    slot.class == 1 || slot.class == 11
+}
+
+fn bag_face_at<'a>(
+    snap: &'a Snapshot,
+    index: usize,
+    bank: bool,
+) -> Option<&'a crate::snapshot::BagFaceSnap> {
+    if bank {
+        snap.bank_bag_faces.get(index)
+    } else {
+        snap.bag_faces.get(index)
+    }
+}
+
+fn bag_face_click(state: &mut UiState, index: usize, snap: &Snapshot, bank: bool) -> Action {
+    let Some(face) = bag_face_at(snap, index, bank) else {
+        return Action::None;
+    };
+    if !face.purchased {
+        return if face.buy_cost > 0 {
+            Action::BuyBankSlot
+        } else {
+            Action::None
+        };
+    }
+    if let Some(drag) = state.drag.take() {
+        state.drag_icon = None;
+        return match drag {
+            DragPayload::Bag {
+                page,
+                index: from,
+            } => {
+                let ok = snap.bag.get(from as usize).is_some_and(is_bag_item);
+                if ok {
+                    Action::BagFacePlace {
+                        face_wire: face.wire_slot,
+                        from_page: page,
+                        from_index: from,
+                    }
+                } else {
+                    Action::None
+                }
+            }
+            DragPayload::BagFace { wire_slot } => {
+                if wire_slot == face.wire_slot {
+                    Action::None
+                } else {
+                    Action::BagFaceSwap {
+                        from_wire: wire_slot,
+                        to_wire: face.wire_slot,
+                    }
+                }
+            }
+            DragPayload::Spell(_)
+            | DragPayload::Action { .. }
+            | DragPayload::Equip(_)
+            | DragPayload::Bank { .. } => Action::None,
+        };
+    }
+    if face.empty {
+        Action::None
+    } else {
+        // Left-click selects: lift the face onto the cursor (classic).
+        set_drag(
+            state,
+            DragPayload::BagFace {
+                wire_slot: face.wire_slot,
+            },
+            face.icon.clone(),
+        );
+        Action::None
+    }
+}
+
+pub fn bag_shift_click(_state: &UiState, index: u32) -> Action {
+    Action::BagSplit { page: 0, index }
+}
+
+/// Rows painted in the keybind panel (must match [`crate::panels`] paint).
+pub const KEYBIND_VISIBLE: usize = 12;
+
+/// Clamped page offset for the keybind list — paint, arm, and clear must agree.
+pub fn keybind_list_offset(state: &UiState, snap: &Snapshot) -> usize {
+    let max_off = snap.keybinds.len().saturating_sub(KEYBIND_VISIBLE);
+    state.list_offset.min(max_off)
+}
+
+/// Absolute row for a visible keybind hit (`KEYBIND_ROW_BASE + vis`).
+pub fn keybind_abs_row(state: &UiState, snap: &Snapshot, visible_row: usize) -> usize {
+    keybind_list_offset(state, snap) + visible_row
 }
 
 pub fn keybind_listen_key(state: &mut UiState, key: &str, snap: &Snapshot) -> Action {
     let Some(row) = state.keybind_listen.take() else {
         return Action::None;
     };
-    if key == "Escape" {
+    // Escape cancels arming (stock BindingUI binds ESCAPE; here Esc dismisses listen).
+    if key.eq_ignore_ascii_case("ESCAPE") {
         return Action::None;
     }
     let Some(kb) = snap.keybinds.get(row) else {
@@ -644,34 +1675,96 @@ pub fn right_click_keybind_row(_state: &UiState, row: usize, snap: &Snapshot) ->
     }
 }
 
+/// Right-click a visible keybind row (adds the clamped list offset).
+pub fn right_click_keybind_hit(state: &UiState, visible_row: usize, snap: &Snapshot) -> Action {
+    right_click_keybind_row(state, keybind_abs_row(state, snap, visible_row), snap)
+}
+
 fn bag_left_click(state: &mut UiState, index: u32, snap: &Snapshot) -> Action {
     if let Some(drag) = state.drag.take() {
-        let to_page = state.bag_page;
+        state.drag_icon = None;
         return match drag {
             DragPayload::Bag { page, index: from } => Action::BagSwap {
                 from_page: page,
                 from_index: from,
-                to_page,
+                to_page: 0,
                 to_index: index,
             },
-            DragPayload::Spell(_) => Action::BagPlace {
-                page: to_page,
-                index,
+            DragPayload::Bank { index: bank_index } => Action::BagBankSwap {
+                bag_page: 0,
+                bag_index: index,
+                bank_index,
             },
+            DragPayload::BagFace { wire_slot } => Action::BagFaceToSlot {
+                face_wire: wire_slot,
+                to_page: 0,
+                to_index: index,
+            },
+            // Spells / action buttons don't land in bags — drop the cursor.
+            DragPayload::Spell(_) | DragPayload::Action { .. } => Action::None,
             DragPayload::Equip(slot) => Action::Unequip(slot),
         };
     }
-    let _ = snap;
-    Action::BagSlot(index)
+    if bag_slot_empty(state, snap, index) {
+        return Action::None;
+    }
+    // Disenchant / enchant scroll / poison: left-click binds like PickupContainerItem.
+    if snap.wants_item_target {
+        return Action::BagSlot(index);
+    }
+    // Left-click selects: lift onto the cursor (classic).
+    let icon = snap.bag.get(index as usize).and_then(|s| s.icon.clone());
+    set_drag(state, DragPayload::Bag { page: 0, index }, icon);
+    Action::None
 }
 
-fn bag_slot_empty(state: &UiState, snap: &Snapshot, index: u32) -> bool {
-    let i = index as usize;
-    let page = state.bag_page.min(snap.bag_pages.len().saturating_sub(1));
-    snap.bag_pages
-        .get(page)
-        .and_then(|p| p.slots.get(i))
-        .or_else(|| snap.bag.get(i))
+fn bank_left_click(state: &mut UiState, index: u32, snap: &Snapshot) -> Action {
+    if let Some(drag) = state.drag.take() {
+        state.drag_icon = None;
+        return match drag {
+            DragPayload::Bag {
+                page,
+                index: bag_index,
+            } => Action::BagBankSwap {
+                bag_page: page,
+                bag_index,
+                bank_index: index,
+            },
+            DragPayload::Bank { index: from } => {
+                if from == index {
+                    Action::None
+                } else {
+                    Action::BankSwap {
+                        from_index: from,
+                        to_index: index,
+                    }
+                }
+            }
+            // Faces / spells / actions don't land in the bank grid.
+            DragPayload::BagFace { .. }
+            | DragPayload::Spell(_)
+            | DragPayload::Action { .. }
+            | DragPayload::Equip(_) => Action::None,
+        };
+    }
+    if bank_slot_empty(snap, index) {
+        return Action::None;
+    }
+    let icon = snap.bank.get(index as usize).and_then(|s| s.icon.clone());
+    set_drag(state, DragPayload::Bank { index }, icon);
+    Action::None
+}
+
+fn bag_slot_empty(_state: &UiState, snap: &Snapshot, index: u32) -> bool {
+    snap.bag
+        .get(index as usize)
+        .map(|s| s.empty)
+        .unwrap_or(true)
+}
+
+fn bank_slot_empty(snap: &Snapshot, index: u32) -> bool {
+    snap.bank
+        .get(index as usize)
         .map(|s| s.empty)
         .unwrap_or(true)
 }
@@ -693,9 +1786,9 @@ fn party_select_action(party: &[crate::snapshot::UnitSnap], i: usize) -> Action 
         .unwrap_or(Action::None)
 }
 
-/// Left-click a search row with an optional shift (count = 1).
-pub fn click_item_result(state: &mut UiState, row: usize, shift: bool) -> Action {
-    item_add_at(state, state.list_offset + row, shift)
+/// Left-click a search row → `.additem` ×1.
+pub fn click_item_result(state: &mut UiState, row: usize, _shift: bool) -> Action {
+    item_add_at(state, state.list_offset + row)
 }
 
 /// Right-click a search row → favourite toggle.
@@ -720,6 +1813,192 @@ pub fn right_click_cmd(id: HitId) -> Action {
         id::CMD_FARM => Action::FarmStop,
         id::CMD_DUNGEON => Action::DungeonResetAll,
         _ => Action::None,
+    }
+}
+
+fn unit_looks_player(u: &crate::snapshot::UnitSnap) -> bool {
+    u.class_id != 0 || u.race_id != 0
+}
+
+fn unit_menu_click(state: &mut UiState, id: HitId) -> Option<Action> {
+    match id {
+        id::UNIT_MENU_INSPECT => {
+            state.unit_menu = None;
+            let on = !state.inspect_open;
+            state.close_all_panels();
+            state.inspect_open = on;
+            Some(Action::OpenInspect)
+        }
+        id::UNIT_MENU_INVITE => {
+            state.unit_menu = None;
+            Some(Action::UnitInvite)
+        }
+        id::UNIT_MENU_FOLLOW => {
+            state.unit_menu = None;
+            Some(Action::UnitFollow)
+        }
+        id::UNIT_MENU_RESET => {
+            state.unit_menu = None;
+            Some(Action::DungeonResetAll)
+        }
+        id::UNIT_MENU_CANCEL => {
+            state.unit_menu = None;
+            Some(Action::None)
+        }
+        _ => None,
+    }
+}
+
+/// Jump the open map to the player's continent / zone (stock `SetMapToCurrentZone`).
+fn focus_map_on_player(state: &mut UiState, snap: &Snapshot) {
+    state.map_menu = None;
+    match snap.map_player_continent {
+        Some(ci) => {
+            state.map_world = false;
+            state.map_continent = ci;
+            state.map_zone = snap.map_player_zone;
+            if let Some(i) = snap.map_player_zone {
+                state.list_offset = i.saturating_sub(4);
+            }
+        }
+        None => {
+            // Instance / unknown map: Azeroth overview (resolver's world-view miss).
+            state.map_world = true;
+            state.map_zone = None;
+        }
+    }
+}
+
+/// Left-click the world-map canvas: enter continent / zone under the UV; at leaf, open the ops menu.
+fn map_canvas_left(state: &mut UiState, snap: &Snapshot) -> Action {
+    let uv = state.map_click_uv;
+    if state.map_world {
+        if let Some((u, v)) = uv {
+            if let Some(i) = crate::panels::continent_index_at_world_uv(snap, u, v) {
+                state.map_world = false;
+                state.map_continent = i;
+                state.map_zone = None;
+                state.map_menu = None;
+                return Action::None;
+            }
+        }
+        state.map_menu = None;
+        return Action::None;
+    }
+    if state.map_zone.is_none() {
+        if let Some((u, v)) = uv {
+            if let Some(i) = crate::panels::zone_index_at_uv(snap, u, v) {
+                state.map_zone = Some(i);
+                state.map_menu = None;
+                state.list_offset = i.saturating_sub(4);
+                return Action::MapZone(i);
+            }
+        }
+        // Continent overview with no enterable hit: stay put (menu is leaf-only).
+        state.map_menu = None;
+        return Action::None;
+    }
+    // Leaf ops menu only needs a click UV (「传送到此处」).
+    if uv.is_some() {
+        open_map_menu(state, uv);
+    } else {
+        state.map_menu = None;
+    }
+    Action::None
+}
+
+/// Seat the map ops menu at the click UV (not the full canvas rect).
+fn open_map_menu(state: &mut UiState, uv: Option<(f32, f32)>) {
+    let Some((u, v)) = uv else {
+        state.map_menu = None;
+        return;
+    };
+    let anchor = match state.map_canvas_rect {
+        Some(canvas) => {
+            let cx = canvas.x + u.clamp(0.0, 1.0) * canvas.w;
+            let cy = canvas.y + v.clamp(0.0, 1.0) * canvas.h;
+            Rect::new(cx, cy, 1.0, 1.0)
+        }
+        None => state
+            .hover_rect
+            .unwrap_or_else(|| Rect::new(0.0, 0.0, 140.0, 40.0)),
+    };
+    state.map_menu = Some(MapMenu {
+        anchor,
+        uv: Some((u, v)),
+    });
+}
+
+/// Right-click a unit frame (or dismiss / strip cmds). `Some` → consume the world click.
+pub fn right_click_hit(
+    state: &mut UiState,
+    id: HitId,
+    snap: &Snapshot,
+    anchor: Option<Rect>,
+) -> Option<Action> {
+    if state.unit_menu.is_some() {
+        state.unit_menu = None;
+        // Fall through: another right-click on a unit frame may reopen.
+    }
+    if state.map_menu.is_some() {
+        state.map_menu = None;
+    }
+    let anchor = anchor.unwrap_or(Rect::new(0.0, 0.0, 140.0, 40.0));
+    match id {
+        // Plate / title / ×: consume so the click does not reach a covered panel or the world.
+        id::PANEL_BODY | id::PANEL_DRAG | id::PANEL_CLOSE => Some(Action::None),
+        id if id == phit::MAP_CANVAS
+            || (phit::MAP_ZONE_BASE.0..phit::MAP_ZONE_BASE.0 + 32).contains(&id.0) =>
+        {
+            // Right-click: zone → continent → Azeroth world sheet.
+            if state.map_zone.is_some() {
+                state.map_zone = None;
+                state.map_menu = None;
+                return Some(Action::MapZoomOut);
+            }
+            if !state.map_world {
+                state.map_world = true;
+                state.map_menu = None;
+                return Some(Action::MapZoomOut);
+            }
+            Some(Action::None)
+        }
+        id::UNIT_PLAYER if snap.player.exists => {
+            let title = if snap.player.name.is_empty() {
+                "玩家".into()
+            } else {
+                snap.player.name.clone()
+            };
+            state.unit_menu = Some(UnitMenu {
+                kind: UnitMenuKind::Player,
+                title,
+                guid: snap.player.guid,
+                anchor,
+            });
+            Some(Action::None)
+        }
+        id::UNIT_TARGET if snap.target.exists && unit_looks_player(&snap.target) => {
+            let title = if snap.target.name.is_empty() {
+                "目标".into()
+            } else {
+                snap.target.name.clone()
+            };
+            state.unit_menu = Some(UnitMenu {
+                kind: UnitMenuKind::Target,
+                title,
+                guid: snap.target.guid,
+                anchor,
+            });
+            Some(Action::None)
+        }
+        _ => {
+            let action = right_click_cmd(id);
+            if action == Action::None {
+                None
+            } else {
+                Some(action)
+            }
+        }
     }
 }
 
@@ -753,12 +2032,33 @@ fn top_ach_cat_hit(v: u32) -> Option<u32> {
         return None;
     }
     let i = (v - base) as usize;
-    let tops: Vec<u32> = crate::product::ACH_CATS
+    crate::product::ACH_CATS.get(i).map(|c| c.id)
+}
+
+/// Achievement id for a visible list / overview cell (must match paint paging).
+pub(crate) fn ach_row_id_at(state: &UiState, snap: &Snapshot, vis: usize) -> Option<u32> {
+    if state.ach_cat == 0 {
+        return crate::features::ach_overview_in_progress(snap)
+            .get(vis)
+            .map(|(a, _, _)| a.id);
+    }
+    let rows: Vec<_> = crate::product::ACH_ROWS
         .iter()
-        .filter(|c| c.parent == 0)
-        .map(|c| c.id)
+        .filter(|a| ach_matches_cat_input(a.category, state.ach_cat))
         .collect();
-    tops.get(i).copied()
+    let off = state.list_offset;
+    rows.get(off + vis).map(|a| a.id)
+}
+
+fn ach_matches_cat_input(row_cat: u32, sel: u32) -> bool {
+    if row_cat == sel {
+        return true;
+    }
+    match sel {
+        3 => row_cat == 31 || row_cat == 32,
+        4 => row_cat == 41 || row_cat == 42,
+        _ => false,
+    }
 }
 
 fn tele_travel_at(state: &mut UiState, index: usize, shift: bool) -> Action {
@@ -827,6 +2127,158 @@ fn tele_hits_fingerprint(state: &UiState) -> u64 {
     h.finish()
 }
 
+/// Which soloroth-ui text field currently owns the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextField {
+    Chat,
+    ItemSearch,
+    TeleSearch,
+    TeleCoords,
+    GlueName,
+}
+
+/// Focused field, if any.
+pub fn focused_field(state: &UiState) -> Option<TextField> {
+    if state.chat_open && state.chat_focus {
+        Some(TextField::Chat)
+    } else if state.items_open && state.item_search_focus {
+        Some(TextField::ItemSearch)
+    } else if state.teleport_open && state.tele_coords_focus {
+        Some(TextField::TeleCoords)
+    } else if state.teleport_open && state.tele_search_focus {
+        Some(TextField::TeleSearch)
+    } else if state.glue_create && state.glue_name_focus {
+        Some(TextField::GlueName)
+    } else {
+        None
+    }
+}
+
+fn field_max_chars(field: TextField) -> usize {
+    match field {
+        TextField::Chat => 200,
+        TextField::ItemSearch | TextField::TeleSearch => 48,
+        TextField::TeleCoords => 64,
+        TextField::GlueName => 12,
+    }
+}
+
+fn field_buf(state: &mut UiState, field: TextField) -> &mut String {
+    match field {
+        TextField::Chat => &mut state.chat_text,
+        TextField::ItemSearch => &mut state.item_query,
+        TextField::TeleSearch => &mut state.tele_query,
+        TextField::TeleCoords => &mut state.tele_coords,
+        TextField::GlueName => &mut state.glue_name,
+    }
+}
+
+fn field_buf_ref(state: &UiState, field: TextField) -> &str {
+    match field {
+        TextField::Chat => state.chat_text.as_str(),
+        TextField::ItemSearch => state.item_query.as_str(),
+        TextField::TeleSearch => state.tele_query.as_str(),
+        TextField::TeleCoords => state.tele_coords.as_str(),
+        TextField::GlueName => state.glue_name.as_str(),
+    }
+}
+
+fn after_field_edit(state: &mut UiState, field: TextField) {
+    state.ime_preedit.clear();
+    state.text_all_selected = false;
+    match field {
+        TextField::ItemSearch => {
+            state.list_offset = 0;
+            invalidate_item_hits(state);
+        }
+        TextField::TeleSearch => {
+            state.list_offset = 0;
+            invalidate_tele_hits(state);
+        }
+        _ => {}
+    }
+}
+
+/// Append printable characters into `dst`, stopping at `max_chars`.
+fn append_chars(dst: &mut String, src: &str, max_chars: usize) {
+    for ch in src.chars().filter(|c| !c.is_control()) {
+        if dst.chars().count() >= max_chars {
+            break;
+        }
+        dst.push(ch);
+    }
+}
+
+/// Label text for a focused field: committed + IME preedit + caret (or placeholder).
+pub fn field_display(
+    text: &str,
+    preedit: &str,
+    focused: bool,
+    all_selected: bool,
+    placeholder: &str,
+) -> String {
+    if text.is_empty() && preedit.is_empty() && !focused {
+        return placeholder.to_string();
+    }
+    if !focused {
+        return text.to_string();
+    }
+    if all_selected && preedit.is_empty() && !text.is_empty() {
+        return format!("[{text}]");
+    }
+    format!("{text}{preedit}|")
+}
+
+/// Record where the OS IME candidate window should sit (field bottom-left).
+pub fn note_ime_anchor(state: &mut UiState, rect: crate::quad::Rect) {
+    if state.text_focused() {
+        state.ime_anchor = Some((rect.x + 8.0, rect.y + rect.h));
+    }
+}
+
+/// Full contents of the focused field (for copy / cut).
+pub fn field_clipboard_text(state: &UiState) -> Option<String> {
+    focused_field(state).map(|f| field_buf_ref(state, f).to_string())
+}
+
+/// Cmd/Ctrl+A on the focused field.
+pub fn field_select_all(state: &mut UiState) -> bool {
+    let Some(field) = focused_field(state) else {
+        return false;
+    };
+    if field_buf_ref(state, field).is_empty() {
+        return true;
+    }
+    state.text_all_selected = true;
+    state.ime_preedit.clear();
+    true
+}
+
+/// Cmd/Ctrl+X: copy then clear the focused field.
+pub fn field_cut(state: &mut UiState) -> Option<String> {
+    let field = focused_field(state)?;
+    let text = field_buf_ref(state, field).to_string();
+    field_buf(state, field).clear();
+    after_field_edit(state, field);
+    Some(text)
+}
+
+/// Cmd/Ctrl+V into the focused field. Replaces when select-all is armed.
+pub fn field_paste(state: &mut UiState, clip: &str) -> bool {
+    let Some(field) = focused_field(state) else {
+        return false;
+    };
+    let max = field_max_chars(field);
+    let replace = state.text_all_selected;
+    let buf = field_buf(state, field);
+    if replace {
+        buf.clear();
+    }
+    append_chars(buf, clip, max);
+    after_field_edit(state, field);
+    true
+}
+
 /// Type into the teleport search box while it has focus.
 pub fn tele_text_input(state: &mut UiState, ch: &str) -> bool {
     if state.teleport_open && state.tele_coords_focus {
@@ -837,34 +2289,48 @@ pub fn tele_text_input(state: &mut UiState, ch: &str) -> bool {
     }
     match ch {
         "\u{8}" => {
-            state.tele_query.pop();
+            if state.text_all_selected {
+                state.tele_query.clear();
+            } else {
+                state.tele_query.pop();
+            }
         }
         "\n" | "\r" => {}
         c if c.chars().all(|x| !x.is_control()) => {
-            if state.tele_query.len() < 48 {
-                state.tele_query.push_str(c);
+            if state.text_all_selected {
+                state.tele_query.clear();
             }
+            append_chars(&mut state.tele_query, c, field_max_chars(TextField::TeleSearch));
         }
         _ => return true,
     }
-    state.list_offset = 0;
-    invalidate_tele_hits(state);
+    after_field_edit(state, TextField::TeleSearch);
     true
 }
 
 fn tele_coords_input(state: &mut UiState, ch: &str) -> bool {
     match ch {
         "\u{8}" => {
-            state.tele_coords.pop();
+            if state.text_all_selected {
+                state.tele_coords.clear();
+            } else {
+                state.tele_coords.pop();
+            }
         }
         "\n" | "\r" => {}
         c if c.chars().all(|x| !x.is_control()) => {
-            if state.tele_coords.len() < 64 {
-                state.tele_coords.push_str(c);
+            if state.text_all_selected {
+                state.tele_coords.clear();
             }
+            append_chars(
+                &mut state.tele_coords,
+                c,
+                field_max_chars(TextField::TeleCoords),
+            );
         }
         _ => {}
     }
+    after_field_edit(state, TextField::TeleCoords);
     true
 }
 
@@ -875,16 +2341,22 @@ pub fn glue_name_input(state: &mut UiState, ch: &str) -> bool {
     }
     match ch {
         "\u{8}" => {
-            state.glue_name.pop();
+            if state.text_all_selected {
+                state.glue_name.clear();
+            } else {
+                state.glue_name.pop();
+            }
         }
         "\n" | "\r" => {}
         c if c.chars().all(|x| !x.is_control()) => {
-            if state.glue_name.len() < 12 {
-                state.glue_name.push_str(c);
+            if state.text_all_selected {
+                state.glue_name.clear();
             }
+            append_chars(&mut state.glue_name, c, field_max_chars(TextField::GlueName));
         }
         _ => {}
     }
+    after_field_edit(state, TextField::GlueName);
     true
 }
 
@@ -949,13 +2421,12 @@ pub fn tele_submit(state: &mut UiState) -> Action {
     Action::None
 }
 
-fn item_add_at(state: &mut UiState, index: usize, shift: bool) -> Action {
+fn item_add_at(state: &mut UiState, index: usize) -> Action {
     let Some(&entry) = state.item_hits.get(index) else {
         return Action::None;
     };
-    let count = if shift { 1 } else { state.item_count.max(1) };
     remember_recent(state, entry);
-    Action::AddItem { entry, count }
+    Action::AddItem { entry, count: 1 }
 }
 
 fn remember_recent(state: &mut UiState, entry: u32) {
@@ -1018,7 +2489,11 @@ pub fn item_text_input(state: &mut UiState, ch: &str) -> bool {
     }
     match ch {
         "\u{8}" => {
-            state.item_query.pop();
+            if state.text_all_selected {
+                state.item_query.clear();
+            } else {
+                state.item_query.pop();
+            }
         }
         "\n" | "\r" => {
             // Enter: if exactly one hit, add it.
@@ -1027,14 +2502,18 @@ pub fn item_text_input(state: &mut UiState, ch: &str) -> bool {
             }
         }
         c if c.chars().all(|x| !x.is_control()) => {
-            if state.item_query.len() < 48 {
-                state.item_query.push_str(c);
+            if state.text_all_selected {
+                state.item_query.clear();
             }
+            append_chars(
+                &mut state.item_query,
+                c,
+                field_max_chars(TextField::ItemSearch),
+            );
         }
         _ => return true,
     }
-    state.list_offset = 0;
-    invalidate_item_hits(state);
+    after_field_edit(state, TextField::ItemSearch);
     true
 }
 
@@ -1048,88 +2527,147 @@ pub fn item_submit(state: &mut UiState) -> Action {
         return Action::None;
     }
     if state.item_hits.len() == 1 {
-        return item_add_at(state, 0, false);
+        return item_add_at(state, 0);
     }
     if let Some(it) = crate::product::items_catalog::resolve_one(&state.item_query) {
         remember_recent(state, it.entry);
         return Action::AddItem {
             entry: it.entry,
-            count: state.item_count.max(1),
+            count: 1,
         };
     }
     Action::None
 }
 
-fn page_step(state: &UiState) -> usize {
-    if state.dungeon_open {
-        12
-    } else if state.teleport_open {
-        14
-    } else if state.companions_open {
-        24
-    } else if state.items_open {
-        16
-    } else if state.gossip_open {
-        16
-    } else if state.spellbook_open
-        || state.loot_open
-        || state.merchant_open
-        || state.trainer_open
-        || state.craft_open
-        || state.keybind_open
-    {
-        12
+/// Cycle `atlas_key` across dungeons that have Atlas art (`dir` = ±1).
+fn cycle_atlas_map(state: &mut UiState, dir: i32) {
+    let keys: Vec<&str> = product::DUNGEONS
+        .iter()
+        .filter_map(|d| product::atlas_for_dungeon_zh(d.zh).map(|m| m.key))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .fold(Vec::new(), |mut acc, k| {
+            if acc.last().copied() != Some(k) {
+                acc.push(k);
+            }
+            acc
+        });
+    if keys.is_empty() {
+        return;
+    }
+    let cur = if state.atlas_key.is_empty() {
+        0
     } else {
-        8
+        keys.iter()
+            .position(|k| *k == state.atlas_key.as_str())
+            .unwrap_or(0)
+    };
+    let n = keys.len() as i32;
+    let next = ((cur as i32 + dir).rem_euclid(n)) as usize;
+    state.atlas_key = keys[next].to_string();
+    state.atlas_line = None;
+}
+
+/// Which shared-`list_offset` panel owns the painted LIST_PREV/NEXT pair.
+fn list_pager_key(state: &UiState) -> &'static str {
+    if state.dungeon_open {
+        "dungeon"
+    } else if state.teleport_open {
+        "teleport"
+    } else if state.companions_open {
+        "companions"
+    } else if state.items_open {
+        "items"
+    } else if state.gossip_open {
+        "gossip"
+    } else if state.spellbook_open {
+        "spellbook"
+    } else if state.achievements_open {
+        "achievements"
+    } else if state.loot_open {
+        "loot"
+    } else if state.merchant_open {
+        "merchant"
+    } else if state.trainer_open {
+        "trainer"
+    } else if state.keybind_open {
+        "keybind"
+    } else {
+        "spellbook"
     }
 }
 
 /// Keyboard shortcuts while in-world.
 pub fn key(state: &mut UiState, key: &str) -> Action {
+    key_snap(state, key, &Snapshot::default())
+}
+
+pub fn key_snap(state: &mut UiState, key: &str, snap: &Snapshot) -> Action {
     match key {
         "Escape" => {
-            if state.esc_open
-                || state.bags_open
-                || state.spellbook_open
-                || state.character_open
-                || state.inspect_open
-                || state.talents_open
-                || state.map_open
-                || state.options_open
-                || state.keybind_open
-                || state.dungeon_open
-                || state.bots_open
-                || state.farm_open
-                || state.teleport_open
-                || state.items_open
-                || state.companions_open
-                || state.achievements_open
-                || state.gm_open
-                || state.loot_open
-                || state.merchant_open
-                || state.trainer_open
-                || state.gossip_open
-            {
-                let npc = npc_open(state);
-                state.close_all_panels();
-                if npc {
-                    Action::CloseNpc
-                } else {
-                    Action::ClosePanel
-                }
+            if state.drag.is_some() || state.content_drag.is_some() {
+                clear_drag(state);
+                return Action::None;
+            }
+            if state.map_menu.is_some() {
+                state.map_menu = None;
+                return Action::None;
+            }
+            if state.unit_menu.is_some() {
+                state.unit_menu = None;
+                return Action::None;
+            }
+            if state.chat_open {
+                state.chat_open = false;
+                state.chat_focus = false;
+                state.chat_text.clear();
+                return Action::None;
+            }
+            if state.esc_open {
+                state.esc_open = false;
+                Action::ToggleEsc
+            } else if state.panel_stack.last().is_some() {
+                // Same as ×: dismiss only the topmost panel.
+                close_one_panel(state)
             } else {
                 state.esc_open = true;
                 Action::ToggleEsc
             }
         }
-        "b" | "B" => click(state, id::TOGGLE_BAGS),
-        "p" | "P" => click(state, id::TOGGLE_SPELLBOOK),
-        "c" | "C" => click(state, id::TOGGLE_CHARACTER),
-        "n" | "N" => click(state, id::TOGGLE_TALENTS),
-        "m" | "M" => click(state, id::TOGGLE_MAP),
+        "Return" | "Enter" => {
+            if state.chat_open && state.chat_focus {
+                let text = state.chat_text.trim().to_string();
+                state.chat_text.clear();
+                state.chat_open = false;
+                state.chat_focus = false;
+                if text.is_empty() {
+                    Action::None
+                } else {
+                    Action::ChatSay { text }
+                }
+            } else if !state.item_search_focus
+                && !state.tele_search_focus
+                && !state.tele_coords_focus
+                && !state.glue_name_focus
+            {
+                state.chat_open = true;
+                state.chat_focus = true;
+                Action::None
+            } else {
+                Action::None
+            }
+        }
+        "b" | "B" => click_snap(state, id::TOGGLE_BAGS, snap),
+        "u" | "U" => click_snap(state, id::CMD_BANK, snap),
+        "p" | "P" => click_snap(state, id::TOGGLE_SPELLBOOK, snap),
+        "c" | "C" => click_snap(state, id::TOGGLE_CHARACTER, snap),
+        "k" | "K" => click_snap(state, id::TOGGLE_SKILLS, snap),
+        "n" | "N" => click_snap(state, id::TOGGLE_TALENTS, snap),
+        "m" | "M" => click_snap(state, id::TOGGLE_MAP, snap),
         "y" | "Y" => click(state, id::CMD_ACHIEVE),
         "j" | "J" => click(state, id::CMD_TELEPORT),
         "i" | "I" => click(state, id::CMD_ITEMS),
+        "x" | "X" => click(state, id::CMD_COMPANIONS),
         "o" | "O" => click(state, id::CMD_BOTS),
         "h" | "H" => click(state, id::CMD_FARM),
         "l" | "L" => click(state, id::CMD_DUNGEON),
@@ -1138,32 +2676,65 @@ pub fn key(state: &mut UiState, key: &str) -> Action {
     }
 }
 
-fn npc_open(state: &UiState) -> bool {
-    state.loot_open
-        || state.merchant_open
-        || state.trainer_open
-        || state.gossip_open
-        || state.bank_open
+/// Append / backspace into the Enter chat box. Returns submit action when Enter is pressed.
+pub fn chat_text_input(state: &mut UiState, ch: &str) -> Action {
+    if !state.chat_open {
+        return Action::None;
+    }
+    state.chat_focus = true;
+    if ch == "\u{8}" {
+        if state.text_all_selected {
+            state.chat_text.clear();
+        } else {
+            state.chat_text.pop();
+        }
+        after_field_edit(state, TextField::Chat);
+        return Action::None;
+    }
+    if ch == "\n" || ch == "\r" {
+        return key(state, "Enter");
+    }
+    if state.text_all_selected {
+        state.chat_text.clear();
+    }
+    append_chars(&mut state.chat_text, ch, field_max_chars(TextField::Chat));
+    after_field_edit(state, TextField::Chat);
+    Action::None
 }
 
-fn other_panel_open(state: &UiState) -> bool {
-    state.bags_open
-        || state.spellbook_open
-        || state.character_open
-        || state.inspect_open
-        || state.talents_open
-        || state.map_open
-        || state.options_open
-        || state.keybind_open
-        || state.dungeon_open
-        || state.bots_open
-        || state.farm_open
-        || state.teleport_open
-        || state.items_open
-        || state.companions_open
-        || state.achievements_open
-        || state.gm_open
-        || state.esc_open
+/// Panel under the pointer (× click), else the top of the stack (Esc).
+fn panel_close_target(state: &UiState) -> Option<String> {
+    if let Some((x, y)) = state.pointer {
+        if let Some(key) = panel_at(state, x, y) {
+            return Some(key.to_string());
+        }
+    }
+    state.panel_stack.last().cloned()
+}
+
+fn npc_panel_key(key: &str) -> Option<&'static str> {
+    match key {
+        "loot" => Some("loot"),
+        "merchant" => Some("merchant"),
+        "trainer" => Some("trainer"),
+        "gossip" => Some("gossip"),
+        "bank" => Some("bank"),
+        "craft" => Some("craft"),
+        _ => None,
+    }
+}
+
+/// Close only the panel that owns the × (or the topmost on Esc).
+fn close_one_panel(state: &mut UiState) -> Action {
+    let Some(key) = panel_close_target(state) else {
+        return Action::None;
+    };
+    let npc = npc_panel_key(&key);
+    state.close_panel(&key);
+    match npc {
+        Some(k) => Action::CloseNpc(k),
+        None => Action::ClosePanel,
+    }
 }
 
 fn reset_glue_look(state: &mut UiState) {
@@ -1172,6 +2743,18 @@ fn reset_glue_look(state: &mut UiState) {
     state.glue_hair = 0;
     state.glue_hair_color = 0;
     state.glue_facial = 0;
+}
+
+/// First create-race index for Alliance / Horde; also resets class to 0.
+fn pick_glue_race_for_faction(state: &mut UiState, snap: &Snapshot, alliance: bool) {
+    let found = snap.create_races.iter().enumerate().find(|(_, race)| {
+        let is_alliance = !race.faction.eq_ignore_ascii_case("Horde");
+        is_alliance == alliance
+    });
+    if let Some((i, _)) = found {
+        state.glue_race_i = i;
+        state.glue_class_i = 0;
+    }
 }
 
 fn nudge_glue_look(state: &mut UiState, which: u8, delta: i8) {
@@ -1206,5 +2789,700 @@ pub fn clamp_glue_look(state: &mut UiState, look: &crate::snapshot::CreateLookSn
         if cap > 0 {
             *v = (*v).min(cap.saturating_sub(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod map_click_tests {
+    use super::*;
+    use crate::snapshot::MapZoneSnap;
+
+    fn sample_snap() -> Snapshot {
+        let mut snap = Snapshot::default();
+        // Continent rect: left/right = wy, top/bottom = wx (yards).
+        snap.map_continent_rect = (100.0, 0.0, 100.0, 0.0);
+        snap.map_zones = vec![
+            MapZoneSnap {
+                name: "West".into(),
+                map_id: 0,
+                x: 25.0,
+                y: 50.0,
+                loc_rect: (100.0, 50.0, 100.0, 0.0),
+                map_file: "West".into(),
+                places: Vec::new(),
+                landmarks: Vec::new(),
+                overlays: Vec::new(),
+            },
+            MapZoneSnap {
+                name: "EastSmall".into(),
+                map_id: 0,
+                x: 75.0,
+                y: 50.0,
+                loc_rect: (50.0, 0.0, 75.0, 25.0),
+                map_file: "EastSmall".into(),
+                places: Vec::new(),
+                landmarks: Vec::new(),
+                overlays: Vec::new(),
+            },
+        ];
+        snap
+    }
+
+    #[test]
+    fn left_click_enters_zone_under_uv() {
+        let snap = sample_snap();
+        let mut state = UiState::default();
+        state.map_open = true;
+        state.map_canvas_rect = Some(Rect::new(0.0, 0.0, 100.0, 100.0));
+        // u=0.75 → wy=25 (east half); v=0.5 → wx=50 → hits EastSmall.
+        state.map_click_uv = Some((0.75, 0.5));
+        let action = click_snap(&mut state, phit::MAP_CANVAS, &snap);
+        assert_eq!(action, Action::MapZone(1));
+        assert_eq!(state.map_zone, Some(1));
+        assert!(state.map_menu.is_none());
+    }
+
+    #[test]
+    fn left_click_leaf_opens_menu() {
+        let snap = sample_snap();
+        let mut state = UiState::default();
+        state.map_open = true;
+        state.map_zone = Some(1);
+        state.map_canvas_rect = Some(Rect::new(10.0, 20.0, 200.0, 100.0));
+        state.map_click_uv = Some((0.25, 0.5));
+        let action = click_snap(&mut state, phit::MAP_CANVAS, &snap);
+        assert_eq!(action, Action::None);
+        let menu = state.map_menu.expect("ops menu");
+        assert_eq!(menu.uv, Some((0.25, 0.5)));
+        assert!((menu.anchor.x - 60.0).abs() < 0.1);
+        assert!((menu.anchor.y - 70.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn right_click_zooms_zone_to_continent() {
+        let snap = sample_snap();
+        let mut state = UiState::default();
+        state.map_zone = Some(0);
+        let action = right_click_hit(&mut state, phit::MAP_CANVAS, &snap, None);
+        assert_eq!(action, Some(Action::MapZoomOut));
+        assert!(state.map_zone.is_none());
+        assert!(!state.map_world);
+    }
+
+    #[test]
+    fn right_click_zooms_continent_to_azeroth() {
+        let snap = sample_snap();
+        let mut state = UiState::default();
+        state.map_zone = None;
+        state.map_world = false;
+        let action = right_click_hit(&mut state, phit::MAP_CANVAS, &snap, None);
+        assert_eq!(action, Some(Action::MapZoomOut));
+        assert!(state.map_world);
+    }
+
+    #[test]
+    fn reopen_map_focuses_player_zone() {
+        let mut snap = sample_snap();
+        snap.map_player_continent = Some(1);
+        snap.map_player_zone = Some(1);
+        let mut state = UiState::default();
+        // Closed after browsing another continent / world sheet.
+        state.map_world = true;
+        state.map_continent = 0;
+        state.map_zone = None;
+        assert_eq!(
+            click_snap(&mut state, id::TOGGLE_MAP, &snap),
+            Action::ToggleMap
+        );
+        assert!(state.map_open);
+        assert!(!state.map_world);
+        assert_eq!(state.map_continent, 1);
+        assert_eq!(state.map_zone, Some(1));
+        // Close, then reopen still lands on the player zone.
+        assert_eq!(
+            click_snap(&mut state, id::TOGGLE_MAP, &snap),
+            Action::ToggleMap
+        );
+        assert!(!state.map_open);
+        state.map_continent = 0;
+        state.map_zone = None;
+        state.map_world = true;
+        assert_eq!(
+            click_snap(&mut state, id::TOGGLE_MAP, &snap),
+            Action::ToggleMap
+        );
+        assert_eq!(state.map_continent, 1);
+        assert_eq!(state.map_zone, Some(1));
+    }
+}
+
+#[cfg(test)]
+mod action_drag_tests {
+    use super::*;
+    use crate::quad::Frame;
+    use crate::snapshot::{ActionSlot, BagSlot, ItemRow};
+
+    fn snap_with_bar() -> Snapshot {
+        let mut snap = Snapshot::default();
+        snap.actions = (0..48)
+            .map(|i| ActionSlot {
+                icon: if i == 0 {
+                    Some("Spell_Fire".into())
+                } else {
+                    None
+                },
+                name: if i == 0 {
+                    "Fireball".into()
+                } else {
+                    String::new()
+                },
+                usable: true,
+                ..Default::default()
+            })
+            .collect();
+        snap.bag = vec![BagSlot {
+            icon: Some("INV_Misc_Food".into()),
+            name: "面包".into(),
+            entry: 4541,
+            count: 5,
+            empty: false,
+            ..Default::default()
+        }];
+        snap.spells = vec![ItemRow {
+            name: "Fireball".into(),
+            spell_id: 133,
+            icon: Some("Spell_Fire".into()),
+            ..Default::default()
+        }];
+        snap.spell_tabs = vec![crate::snapshot::SpellTabSnap {
+            name: "通用".into(),
+            offset: 0,
+            count: 1,
+            ..Default::default()
+        }];
+        snap
+    }
+
+    #[test]
+    fn drop_spell_on_action_slot() {
+        let snap = snap_with_bar();
+        let mut state = UiState::default();
+        state.drag = Some(DragPayload::Spell(133));
+        let action = click_snap(&mut state, HitId(id::ACTION_BASE.0 + 3), &snap);
+        assert_eq!(
+            action,
+            Action::PlaceSpellOnBar {
+                spell_id: 133,
+                wire_slot: Some(3),
+            }
+        );
+        assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn drop_bag_item_on_action_slot() {
+        let snap = snap_with_bar();
+        let mut state = UiState::default();
+        state.drag = Some(DragPayload::Bag { page: 0, index: 0 });
+        let action = click_snap(&mut state, HitId(id::ACTION_BASE.0), &snap);
+        assert_eq!(
+            action,
+            Action::PlaceItemOnBar {
+                entry: 4541,
+                wire_slot: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn shift_spellbook_places_on_first_empty() {
+        let snap = snap_with_bar();
+        let state = UiState::default();
+        let action = spellbook_click(&state, 0, true, &snap);
+        assert_eq!(
+            action,
+            Action::PlaceSpellOnBar {
+                spell_id: 133,
+                wire_slot: None,
+            }
+        );
+    }
+
+    #[test]
+    fn spellbook_overshot_offset_still_hits_painted_row() {
+        // Two tabs: General has 6 spells (fits one page); Frost starts at 6.
+        // A › click used to leave list_offset past max_off so hover/cast read
+        // Frost while paint still showed General.
+        let mut snap = Snapshot::default();
+        snap.spells = (0..12u32)
+            .map(|i| ItemRow {
+                name: format!("spell-{i}"),
+                spell_id: 1000 + i,
+                ..Default::default()
+            })
+            .collect();
+        snap.spell_tabs = vec![
+            crate::snapshot::SpellTabSnap {
+                name: "通用".into(),
+                offset: 0,
+                count: 6,
+                ..Default::default()
+            },
+            crate::snapshot::SpellTabSnap {
+                name: "冰霜".into(),
+                offset: 6,
+                count: 6,
+                ..Default::default()
+            },
+        ];
+        let mut state = UiState::default();
+        state.spellbook_open = true;
+        state.list_offset = 12; // overshot like the old page_step=12 on a 6-row tab
+        assert_eq!(spellbook_list_offset(&state, &snap), 0);
+        let action = spellbook_click(&state, 2, true, &snap);
+        assert_eq!(
+            action,
+            Action::PlaceSpellOnBar {
+                spell_id: 1002,
+                wire_slot: None,
+            },
+            "visible row 2 must stay General spell-2, not Frost"
+        );
+    }
+
+    #[test]
+    fn craft_pager_does_not_move_spellbook_offset() {
+        // Profession window shares the screen with the spellbook (opened from a
+        // profession spell). Its ‹ › must page craft_offset only.
+        let snap = Snapshot::default();
+        let mut state = UiState::default();
+        state.spellbook_open = true;
+        state.craft_open = true;
+        state.list_offset = 0;
+        state.craft_offset = 0;
+        assert_eq!(click_snap(&mut state, id::CRAFT_NEXT, &snap), Action::ListNext);
+        assert_eq!(state.craft_offset, 12);
+        assert_eq!(state.list_offset, 0, "spellbook list_offset must stay put");
+        assert_eq!(click_snap(&mut state, id::CRAFT_PREV, &snap), Action::ListPrev);
+        assert_eq!(state.craft_offset, 0);
+        assert_eq!(state.list_offset, 0);
+    }
+
+    #[test]
+    fn wheel_pages_panel_under_cursor() {
+        use crate::quad::Rect;
+        let mut state = UiState::default();
+        state.spellbook_open = true;
+        state.craft_open = true;
+        state.list_offset = 0;
+        state.craft_offset = 0;
+        // Seats come from paint; synthesize two overlapping-safe rects for the wheel router.
+        state.panel_seats = vec![
+            ("spellbook".into(), Rect::new(100.0, 100.0, 200.0, 300.0), 10),
+            ("craft".into(), Rect::new(400.0, 100.0, 200.0, 300.0), 11),
+        ];
+        assert!(paged_panel_takes_wheel(&state, 150.0, 200.0));
+        paged_panel_wheel(&mut state, 150.0, 200.0, false);
+        assert_eq!(state.list_offset, SPELLBOOK_VISIBLE);
+        assert_eq!(state.craft_offset, 0);
+
+        paged_panel_wheel(&mut state, 450.0, 200.0, false);
+        assert_eq!(state.craft_offset, 12);
+        assert_eq!(state.list_offset, SPELLBOOK_VISIBLE, "spellbook offset stays");
+
+        paged_panel_wheel(&mut state, 150.0, 200.0, true);
+        assert_eq!(state.list_offset, 0);
+        assert!(!paged_panel_takes_wheel(&state, 10.0, 10.0));
+    }
+
+    #[test]
+    fn keybind_arm_and_set_use_list_offset() {
+        use crate::snapshot::KeybindSnap;
+        let mut snap = Snapshot::default();
+        snap.keybinds = (0..24)
+            .map(|i| KeybindSnap {
+                command: format!("CMD{i}"),
+                keys: String::new(),
+            })
+            .collect();
+        let mut state = UiState::default();
+        state.keybind_open = true;
+        state.list_offset = 12;
+        // Visible row 0 is absolute index 12.
+        assert_eq!(
+            click_snap(&mut state, id::KEYBIND_ROW_BASE, &snap),
+            Action::None
+        );
+        assert_eq!(state.keybind_listen, Some(12));
+        let action = keybind_listen_key(&mut state, "F", &snap);
+        assert_eq!(
+            action,
+            Action::KeybindSet {
+                command: "CMD12".into(),
+                key: "F".into(),
+            }
+        );
+        assert!(state.keybind_listen.is_none());
+        // Right-click clear also follows the page offset.
+        let clear = right_click_keybind_hit(&state, 1, &snap);
+        assert_eq!(
+            clear,
+            Action::KeybindClear {
+                command: "CMD13".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn keybind_escape_cancels_listen() {
+        use crate::snapshot::KeybindSnap;
+        let mut snap = Snapshot::default();
+        snap.keybinds = vec![KeybindSnap {
+            command: "JUMP".into(),
+            keys: "SPACE".into(),
+        }];
+        let mut state = UiState::default();
+        state.keybind_listen = Some(0);
+        assert_eq!(keybind_listen_key(&mut state, "ESCAPE", &snap), Action::None);
+        assert!(state.keybind_listen.is_none());
+    }
+
+    #[test]
+    fn opening_keybind_resets_list_offset() {
+        let snap = Snapshot::default();
+        let mut state = UiState::default();
+        state.list_offset = 40;
+        state.keybind_listen = Some(3);
+        assert_eq!(click_snap(&mut state, id::ESC_KEYBIND, &snap), Action::OpenKeybind);
+        assert!(state.keybind_open);
+        assert_eq!(state.list_offset, 0);
+        assert!(state.keybind_listen.is_none());
+    }
+
+    #[test]
+    fn craft_qty_stepper_and_craft_action() {
+        use crate::snapshot::CraftRow;
+        let mut snap = Snapshot::default();
+        snap.craft = vec![
+            CraftRow {
+                name: "铜锭".into(),
+                spell_id: 2657,
+                available: true,
+                num_available: 3,
+                ..Default::default()
+            },
+            CraftRow {
+                name: "青铜锭".into(),
+                spell_id: 2659,
+                available: true,
+                num_available: 9,
+                ..Default::default()
+            },
+        ];
+        let mut state = UiState::default();
+        state.craft_open = true;
+        // Row 0 qty is independent of row 1.
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_QTY_UP_BASE, &snap),
+            Action::None
+        );
+        assert_eq!(state.craft_qty(2657, 3), 2);
+        assert_eq!(state.craft_qty(2659, 9), 1, "other recipe stays at 1");
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_QTY_UP_BASE, &snap),
+            Action::None
+        );
+        assert_eq!(state.craft_qty(2657, 3), 3);
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_QTY_UP_BASE, &snap),
+            Action::None
+        );
+        assert_eq!(state.craft_qty(2657, 3), 3, "qty caps at num_available");
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_QTY_DOWN_BASE, &snap),
+            Action::None
+        );
+        assert_eq!(state.craft_qty(2657, 3), 2);
+        // Row 1 stepper only touches that spell.
+        assert_eq!(
+            click_snap(&mut state, HitId(id::CRAFT_QTY_UP_BASE.0 + 1), &snap),
+            Action::None
+        );
+        assert_eq!(state.craft_qty(2659, 9), 2);
+        assert_eq!(state.craft_qty(2657, 3), 2);
+        state.craft_offset = 0;
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_BASE, &snap),
+            Action::Craft { index: 0, count: 2 }
+        );
+        // 「全部」must not land in AURA_BASE (CancelAura); materials cap the count.
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_ALL_BASE, &snap),
+            Action::CraftAll {
+                index: 0,
+                count: 3
+            }
+        );
+        assert_eq!(
+            click_snap(&mut state, HitId(id::CRAFT_ALL_BASE.0 + 1), &snap),
+            Action::CraftAll {
+                index: 1,
+                count: 9
+            }
+        );
+        assert!(
+            !(id::AURA_BASE.0..id::AURA_BASE.0 + 128).contains(&id::CRAFT_ALL_BASE.0),
+            "CRAFT_ALL must stay clear of the CancelAura id range"
+        );
+    }
+
+    #[test]
+    fn craft_have_mats_filters_and_remaps_index() {
+        use crate::snapshot::{CraftDifficulty, CraftRow};
+        let mut snap = Snapshot::default();
+        snap.craft = vec![
+            CraftRow {
+                name: "容易".into(),
+                difficulty: CraftDifficulty::Easy,
+                is_header: true,
+                ..Default::default()
+            },
+            CraftRow {
+                name: "缺料".into(),
+                spell_id: 100,
+                available: false,
+                num_available: 0,
+                difficulty: CraftDifficulty::Easy,
+                ..Default::default()
+            },
+            CraftRow {
+                name: "齐备".into(),
+                spell_id: 200,
+                available: true,
+                num_available: 2,
+                difficulty: CraftDifficulty::Easy,
+                ..Default::default()
+            },
+            CraftRow {
+                name: "一般".into(),
+                difficulty: CraftDifficulty::Medium,
+                is_header: true,
+                ..Default::default()
+            },
+            CraftRow {
+                name: "也缺".into(),
+                spell_id: 300,
+                available: false,
+                num_available: 0,
+                difficulty: CraftDifficulty::Medium,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            craft_view_indices(&snap.craft, true),
+            vec![0, 2],
+            "header kept only for the band with a ready recipe"
+        );
+
+        let mut state = UiState::default();
+        state.craft_open = true;
+        state.craft_offset = 24;
+        assert_eq!(click_snap(&mut state, id::CRAFT_HAVE_MATS, &snap), Action::None);
+        assert!(state.craft_have_mats);
+        assert_eq!(state.craft_offset, 0, "toggling filter resets the page");
+        // Visible row 1 is snap index 2 (齐备), not 1 (缺料).
+        assert_eq!(
+            click_snap(&mut state, HitId(id::CRAFT_BASE.0 + 1), &snap),
+            Action::Craft {
+                index: 2,
+                count: 1
+            }
+        );
+        assert_eq!(click_snap(&mut state, id::CRAFT_HAVE_MATS, &snap), Action::None);
+        assert!(!state.craft_have_mats);
+    }
+
+    #[test]
+    fn content_drag_promotes_and_drops_on_bar() {
+        let snap = snap_with_bar();
+        let mut state = UiState::default();
+        let src = HitId(phit::SPELL_CAST.0);
+        assert!(try_begin_content_drag(
+            &mut state, src, 10.0, 10.0, false, &snap
+        ));
+        update_content_drag(&mut state, 30.0, 10.0);
+        assert_eq!(state.drag, Some(DragPayload::Spell(133)));
+
+        let mut frame = Frame::default();
+        let slot = HitId(id::ACTION_BASE.0 + 5);
+        frame.hits.push(crate::quad::Hit {
+            id: slot,
+            rect: Rect::new(100.0, 100.0, 20.0, 20.0),
+            z: 1,
+        });
+        let action = end_content_drag(&mut state, &frame, 110.0, 110.0, &snap);
+        assert_eq!(
+            action,
+            Action::PlaceSpellOnBar {
+                spell_id: 133,
+                wire_slot: Some(5),
+            }
+        );
+        assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn content_drag_without_move_casts_spell() {
+        let snap = snap_with_bar();
+        let mut state = UiState::default();
+        let src = HitId(phit::SPELL_CAST.0);
+        assert!(try_begin_content_drag(
+            &mut state, src, 10.0, 10.0, false, &snap
+        ));
+        let frame = Frame::default();
+        let action = end_content_drag(&mut state, &frame, 12.0, 11.0, &snap);
+        assert_eq!(action, Action::FeatCmd(phit::SPELL_CAST.0));
+        assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn action_swap_and_clear() {
+        let snap = snap_with_bar();
+        let mut state = UiState::default();
+        state.drag = Some(DragPayload::Action { wire: 0 });
+        let action = click_snap(&mut state, HitId(id::ACTION_BASE.0 + 2), &snap);
+        assert_eq!(
+            action,
+            Action::ActionSwap {
+                from_wire: 0,
+                to_wire: 2,
+            }
+        );
+
+        let mut state = UiState::default();
+        let src = HitId(id::ACTION_BASE.0);
+        assert!(try_begin_content_drag(
+            &mut state, src, 0.0, 0.0, false, &snap
+        ));
+        update_content_drag(&mut state, 40.0, 0.0);
+        let frame = Frame::default();
+        let action = end_content_drag(&mut state, &frame, 200.0, 200.0, &snap);
+        assert_eq!(action, Action::ActionClear { wire: 0 });
+    }
+
+    #[test]
+    fn bag_left_click_picks_up_right_click_uses() {
+        let snap = snap_with_bar();
+        let mut state = UiState::default();
+        let slot = HitId(id::BAG_BASE.0);
+        assert_eq!(click_snap(&mut state, slot, &snap), Action::None);
+        assert_eq!(state.drag, Some(DragPayload::Bag { page: 0, index: 0 }));
+
+        let mut state = UiState::default();
+        assert_eq!(bag_right_click(&mut state, 0, &snap), Action::BagSlot(0));
+        assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn bag_left_click_binds_when_item_target_armed() {
+        let mut snap = snap_with_bar();
+        snap.wants_item_target = true;
+        let mut state = UiState::default();
+        let slot = HitId(id::BAG_BASE.0);
+        assert_eq!(click_snap(&mut state, slot, &snap), Action::BagSlot(0));
+        assert!(state.drag.is_none());
+        assert!(
+            !try_begin_content_drag(&mut state, slot, 0.0, 0.0, false, &snap),
+            "armed item-target must not start a bag drag"
+        );
+    }
+
+    #[test]
+    fn bank_left_click_picks_up_right_click_withdraws() {
+        let mut snap = Snapshot::default();
+        snap.bank = vec![BagSlot {
+            icon: Some("INV_Misc_Coin".into()),
+            name: "铜币".into(),
+            entry: 1,
+            count: 1,
+            empty: false,
+            wire_bag: 255,
+            wire_slot: 39,
+            ..Default::default()
+        }];
+        let mut state = UiState::default();
+        assert_eq!(
+            click_snap(&mut state, HitId(id::BANK_BASE.0), &snap),
+            Action::None
+        );
+        assert_eq!(state.drag, Some(DragPayload::Bank { index: 0 }));
+
+        let mut state = UiState::default();
+        assert_eq!(bank_right_click(&mut state, 0, &snap), Action::BankSlot(0));
+        assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn bag_item_on_cursor_drops_onto_bank() {
+        let mut snap = snap_with_bar();
+        snap.bank = vec![BagSlot {
+            empty: true,
+            wire_bag: 255,
+            wire_slot: 39,
+            ..Default::default()
+        }];
+        let mut state = UiState::default();
+        state.drag = Some(DragPayload::Bag { page: 0, index: 0 });
+        assert_eq!(
+            click_snap(&mut state, HitId(id::BANK_BASE.0), &snap),
+            Action::BagBankSwap {
+                bag_page: 0,
+                bag_index: 0,
+                bank_index: 0,
+            }
+        );
+        assert!(state.drag.is_none());
+    }
+}
+
+#[cfg(test)]
+mod chat_focus_tests {
+    use super::*;
+
+    #[test]
+    fn enter_opens_chat_with_text_focus() {
+        let mut state = UiState::default();
+        assert!(!state.text_focused());
+        assert_eq!(key(&mut state, "Enter"), Action::None);
+        assert!(state.chat_open);
+        assert!(state.chat_focus);
+        assert!(state.text_focused());
+    }
+
+    #[test]
+    fn chat_text_input_keeps_focus() {
+        let mut state = UiState::default();
+        let _ = key(&mut state, "Enter");
+        assert_eq!(chat_text_input(&mut state, "w"), Action::None);
+        assert_eq!(state.chat_text, "w");
+        assert!(state.text_focused());
+    }
+
+    #[test]
+    fn chat_accepts_chinese_and_paste() {
+        let mut state = UiState::default();
+        let _ = key(&mut state, "Enter");
+        assert_eq!(chat_text_input(&mut state, "你好"), Action::None);
+        assert_eq!(state.chat_text, "你好");
+        assert!(field_paste(&mut state, "世界"));
+        assert_eq!(state.chat_text, "你好世界");
+        assert_eq!(field_clipboard_text(&state).as_deref(), Some("你好世界"));
+        assert!(field_select_all(&mut state));
+        assert!(state.text_all_selected);
+        assert!(field_paste(&mut state, "嗯"));
+        assert_eq!(state.chat_text, "嗯");
+        assert!(!state.text_all_selected);
+        assert_eq!(field_cut(&mut state).as_deref(), Some("嗯"));
+        assert!(state.chat_text.is_empty());
     }
 }

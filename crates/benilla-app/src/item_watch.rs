@@ -711,12 +711,9 @@ where
                     // `0x4f8db0`: a changed seat unlocks its item (`0x4f8e15`) and recounts;
                     // changed or not, the keyring's `BAG_UPDATE(-2)` (`0x4f8e8a`) or the
                     // backpack's through `0x4f9370` (`0x4f8ea6`).
-                    // Deviation: seats 97..=112 are backpack slots 17..=32 (the unused half
-                    // of the keyring block, `player_pack_slot`). They raise the backpack's
-                    // update. The reference would name the keyring, and an open bag would
-                    // keep the icons it painted on show.
                     Some(SeatWatcher::Item) => {
-                        let bag = if (81..97).contains(&seat) {
+                        // Keyring field block is seats 81..=112; only 81..=96 are used.
+                        let bag = if (81..113).contains(&seat) {
                             BagEvent::Update(-2)
                         } else {
                             BagEvent::Raise(bags.number(self.me, guid))
@@ -1578,38 +1575,20 @@ mod tests {
         assert_eq!(bag_steps(&runs), [(vec![Unlock::Item(POTION)], vec![])]);
     }
 
-    /// Seats 97..=112 are backpack slots 17..=32. They must raise `BAG_UPDATE(0)`. The
-    /// reference names every seat from 81 the keyring (`BAG_UPDATE(-2)`), and the open
-    /// backpack only repaints the bag that event names.
+    /// The keyring field block is seats 81..=112; updates name `BAG_UPDATE(-2)`.
     #[test]
-    fn an_extra_backpack_seat_updates_the_backpack_not_the_keyring() {
-        let mut w = World::new();
-        w.objects.insert(POTION, item(POTION_ID, ME));
-        let runs = w.runs(ME, &seat(97, POTION));
-        assert_eq!(
-            bag_steps(&runs),
-            [
-                (vec![Unlock::Item(POTION)], vec![]),
-                (vec![Unlock::Item(POTION)], vec![BagEvent::Raise(Some(0))]),
-            ]
-        );
-        let runs = w.runs(ME, &seat(97, 0));
-        assert_eq!(
-            bag_steps(&runs),
-            [(vec![], vec![]), (vec![], vec![BagEvent::Raise(Some(0))])],
-        );
-        let runs = w.runs(ME, &seat(112, POTION));
-        assert_eq!(
-            bag_steps(&runs),
-            [
-                (vec![Unlock::Item(POTION)], vec![]),
-                (vec![Unlock::Item(POTION)], vec![BagEvent::Raise(Some(0))]),
-            ]
-        );
-
+    fn a_keyring_seat_updates_the_keyring() {
         let mut w = World::new();
         w.objects.insert(POTION, item(POTION_ID, ME));
         let runs = w.runs(ME, &seat(96, POTION));
+        assert_eq!(
+            bag_steps(&runs),
+            [
+                (vec![Unlock::Item(POTION)], vec![]),
+                (vec![Unlock::Item(POTION)], vec![BagEvent::Update(-2)]),
+            ]
+        );
+        let runs = w.runs(ME, &seat(112, POTION));
         assert_eq!(
             bag_steps(&runs),
             [

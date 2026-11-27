@@ -349,7 +349,7 @@ fn template_view(
 /// teaches (EffectTriggerSpell[0], `+0x1b4`) has Effect[0] 24, `SPELL_EFFECT_CREATE_ITEM`. The
 /// product is its EffectItemType[0] (`+0x19c`), the reagents its `Reagent` ids above 0 with their
 /// counts (`+0xa8`, `+0xc8`, `0x52dbf8`).
-fn recipe_of(
+pub(crate) fn recipe_of(
     spells: Option<&crate::ui_action::Spells>,
     spell_id: u32,
 ) -> Option<benilla_ui::script::ItemRecipe> {
@@ -373,7 +373,7 @@ fn recipe_of(
 /// (`SPELL_EFFECT_LEARN_SPELL`, `+0xf4`), the taught spell its EffectTriggerSpell[0] (`+0x1b4`),
 /// with every later rank of it, and a pet teach when either implicit target of effect 0 is 5
 /// (`TARGET_PET`, `+0x148`, `+0x154`).
-fn taught_spell(
+pub(crate) fn taught_spell(
     t: &ItemInfo,
     spells: Option<&crate::ui_action::Spells>,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
@@ -387,6 +387,24 @@ fn taught_spell(
             pet: d.effect_implicit_target_a[0] == 5 || d.effect_implicit_target_b[0] == 5,
         }
     })
+}
+
+/// Whether the player already knows the spell this item teaches (or a higher rank) —
+/// stock tip `ITEM_SPELL_KNOWN` / merchant "Already known" (`0x52d54f`..`0x52d5de`).
+/// Pet-target teaches are ignored here (native tips have no pet book in this path).
+pub(crate) fn recipe_already_known(
+    t: &ItemInfo,
+    spells: Option<&crate::ui_action::Spells>,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    known: &std::collections::BTreeSet<u32>,
+) -> bool {
+    let Some(taught) = taught_spell(t, spells, skill_lines) else {
+        return false;
+    };
+    if taught.pet {
+        return false;
+    }
+    taught.ranks.iter().any(|id| known.contains(id))
 }
 
 /// Set `set_id`'s block as the set block reads it at the call (`0x52d8a0..0x52e0f5`): the

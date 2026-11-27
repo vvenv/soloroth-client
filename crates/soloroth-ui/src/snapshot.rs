@@ -11,6 +11,12 @@ pub struct AuraSnap {
     pub helpful: bool,
     /// Spell id for cancel / tooltip.
     pub spell_id: u32,
+    /// Stack count (≥1); HUD shows a corner digit when > 1.
+    pub stacks: u8,
+    /// Remaining time as 0..1 of total (0 = unknown / permanent).
+    pub remaining_frac: f32,
+    /// Whole seconds left when the host has a duration stamp (`None` = permanent / unknown).
+    pub remaining_secs: Option<u32>,
 }
 
 /// Unit vitals for a frame.
@@ -29,6 +35,8 @@ pub struct UnitSnap {
     /// 0 mana, 1 rage, 2 focus, 3 energy, 4 happiness.
     pub power_type: u8,
     pub exists: bool,
+    /// `UNIT_FLAG_IN_COMBAT` — red-ish frame border while fighting.
+    pub in_combat: bool,
     /// Up to 8 shown under the frame (helpful first in HUD paint).
     pub auras: Vec<AuraSnap>,
     pub guid: u64,
@@ -50,6 +58,14 @@ pub struct ActionSlot {
     pub cooldown: f32,
     /// True while the slot is held (mouse / key) — pressed highlight.
     pub pressed: bool,
+    /// Bag / charge total for item actions (1.12 `GetActionCount`); 0 for spells.
+    pub count: u32,
+    /// Paint `count` in the corner — 1.12 `IsConsumableAction` (ammo / thrown / depleting use).
+    pub show_count: bool,
+    /// Bound spell id (0 when empty / pure item / unbound macro) — hover tip expand.
+    pub spell_id: u32,
+    /// Item template entry for item actions (0 otherwise).
+    pub item_entry: u32,
 }
 
 /// Bag / container slot (backpack or equipped bag).
@@ -71,6 +87,8 @@ pub struct BagSlot {
     pub class: u8,
     /// ItemTemplate quality (0 grey).
     pub quality: u8,
+    /// True when level / class / race / profession skill (etc.) blocks use — red icon tint.
+    pub unusable: bool,
 }
 
 /// One equipped bag's face (inv slots 19–22) plus its inner slots.
@@ -80,6 +98,25 @@ pub struct BagPage {
     pub title: String,
     pub icon: Option<String>,
     pub slots: Vec<BagSlot>,
+}
+
+/// Equipped / bank bag button (wire 19–22 or 63–68): install, remove, replace.
+#[derive(Clone, Debug, Default)]
+pub struct BagFaceSnap {
+    pub icon: Option<String>,
+    pub name: String,
+    pub guid: u64,
+    pub entry: u32,
+    pub quality: u8,
+    pub empty: bool,
+    /// Player-array wire slot (19–22 equipped, 63–68 bank bags).
+    pub wire_slot: u8,
+    /// Bank only: false until the slot is bought.
+    pub purchased: bool,
+    /// Copper to buy this bank slot (only the next purchasable face).
+    pub buy_cost: u32,
+    /// Inner capacity when a bag is installed (`CONTAINER_FIELD_NUM_SLOTS`).
+    pub num_slots: u32,
 }
 
 /// A line in the message log.
@@ -100,14 +137,48 @@ pub struct ItemRow {
     pub detail: String,
 }
 
+/// Recipe skill-up band (1.12 `TradeSkillTypeColor` / `CraftTypeColor`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CraftDifficulty {
+    /// Orange — near-certain skill-up (`optimal`).
+    Optimal,
+    /// Yellow (`medium`).
+    Medium,
+    /// Green (`easy`).
+    Easy,
+    /// Gray — no skill-up (`trivial`).
+    #[default]
+    Trivial,
+}
+
+impl CraftDifficulty {
+    /// List header for the skill-up band (橙 → 灰).
+    pub fn group_label(self) -> &'static str {
+        match self {
+            Self::Optimal => "橙色",
+            Self::Medium => "黄色",
+            Self::Easy => "绿色",
+            Self::Trivial => "灰色",
+        }
+    }
+}
+
 /// Tradeskill recipe row while the craft window is open.
 #[derive(Clone, Debug, Default)]
 pub struct CraftRow {
     pub name: String,
     pub icon: Option<String>,
     pub spell_id: u32,
+    /// Created item entry (`EffectItemType`); 0 for pure enchant / learn recipes.
+    pub product_entry: u32,
     pub available: bool,
+    /// Max crafts from bag reagents (`have / need` min); 0 when none / no reagents.
+    pub num_available: u32,
     pub reagents: String,
+    /// Skill-up chance band; paints the recipe name orange / yellow / green / gray.
+    pub difficulty: CraftDifficulty,
+    /// Difficulty-band header (name only); `spell_id` 0 — not craftable.
+    pub is_header: bool,
 }
 
 /// Character panel skill line (weapon / defense / …).
@@ -146,7 +217,24 @@ pub struct TalentNodeSnap {
     pub rank: u32,
     pub max_rank: u32,
     pub learnable: bool,
+    /// Red requirement lines (prereq / tier / required spell), joined with ` · `.
     pub detail: String,
+    /// Spell id of rank `max(1, rank)` — tooltip description source.
+    pub display_spell: u32,
+    /// Next rank's spell id when `0 < rank < max_rank`, else 0.
+    pub next_spell: u32,
+    /// Prerequisite talent seats (1-based tier, column) for branch arrows.
+    pub prereqs: Vec<(u32, u32)>,
+}
+
+/// One spellbook skill-line tab.
+#[derive(Clone, Debug, Default)]
+pub struct SpellTabSnap {
+    pub name: String,
+    pub icon: Option<String>,
+    /// Index into [`Snapshot::spells`] where this tab starts.
+    pub offset: usize,
+    pub count: usize,
 }
 
 /// Character on the select screen.
@@ -163,6 +251,10 @@ pub struct CharRow {
 pub struct CreateRaceSnap {
     pub id: u8,
     pub name: String,
+    /// ChrRaces fileString (`Human`, `NightElf`, `Scourge`, …) for the create atlas.
+    pub file: String,
+    /// `FactionGroup` InternalName (`Alliance` / `Horde`).
+    pub faction: String,
 }
 
 /// Class option for the selected race.
@@ -170,18 +262,41 @@ pub struct CreateRaceSnap {
 pub struct CreateClassSnap {
     pub id: u8,
     pub name: String,
+    /// ChrClasses file string (`WARRIOR`, `MAGE`, …) for the create atlas.
+    pub file: String,
 }
 
 /// Product options the native panel can toggle.
 #[derive(Clone, Debug, Default)]
 pub struct OptionsSnap {
-    pub autoloot: bool,
-    pub loot_spam: bool,
     pub master_volume: f32,
     pub music_volume: f32,
     pub sound_volume: f32,
-    pub combat_damage: bool,
-    pub player_guild_name: bool,
+    /// Action-bar / buff·debuff hover shows expanded spell (or item) description.
+    pub spell_tips: bool,
+    /// Current target's health bar above its head when in range (default on).
+    pub target_overhead_hp: bool,
+    /// Item / money icons arc into the bag button (default on).
+    pub loot_fx: bool,
+}
+
+/// One fly-to-bag icon frame (`t` from 0 at spawn to 1 at the bag).
+#[derive(Clone, Debug)]
+pub struct LootFxSnap {
+    pub icon: String,
+    pub quality: u8,
+    pub t: f32,
+}
+
+/// Projected overhead health for the current target (host fills when in range).
+#[derive(Clone, Debug, Default)]
+pub struct TargetOverheadSnap {
+    /// Screen centre-x of the bar (logical px, y-down).
+    pub x: f32,
+    /// Screen top of the bar (logical px).
+    pub y: f32,
+    pub health: f32,
+    pub health_max: f32,
 }
 
 /// Solo farm / grind top-bar status (from `[solo] farm=` chat + local tallies).
@@ -219,6 +334,56 @@ pub struct DungeonBossSnap {
     pub y: Option<f32>,
 }
 
+/// Minimap-left Find Herbs / Find Minerals toggle (1.12 tracking auras 2383 / 2580).
+#[derive(Clone, Debug, Default)]
+pub struct TrackButtonSnap {
+    /// Player knows the spell (herbalism / mining trained).
+    pub known: bool,
+    /// Tracking aura currently on (yellow inner border when true).
+    pub active: bool,
+    pub spell_id: u32,
+    /// Extensionless `Interface\Icons\…` leaf (or full path).
+    pub icon: Option<String>,
+}
+
+/// Named place label on a zone map (WorldMapOverlay hover name).
+#[derive(Clone, Debug, Default)]
+pub struct MapPlaceSnap {
+    pub name: String,
+    /// UV on the zone's 4×3 art (detail-frame centre).
+    pub u: f32,
+    pub v: f32,
+}
+
+/// One `AreaPOI` landmark on a zone (or continent) map — Brill, inns, flight points, …
+#[derive(Clone, Debug, Default)]
+pub struct MapLandmarkSnap {
+    pub name: String,
+    pub u: f32,
+    pub v: f32,
+    /// Cell index in `Interface\Minimap\POIIcons` (8×8).
+    pub icon: u32,
+}
+
+/// Zone-map fog piece (`WorldMapOverlay.dbc`): bright art over the dark base tiles once any
+/// explore bit is set (stock `GetMapOverlayInfo` / `WorldMapFrame.lua`).
+#[derive(Clone, Debug, Default)]
+pub struct MapOverlaySnap {
+    /// Path prefix `Interface\WorldMap\<Zone>\<TexName>`; paint appends the 1-based piece number.
+    pub texture: String,
+    pub width: u32,
+    pub height: u32,
+    /// Placement in the 1002×668 detail frame, pixels from its top-left.
+    pub offset_x: u32,
+    pub offset_y: u32,
+    /// `AreaTable.exploreFlag` bits that reveal this piece; empty never shows.
+    pub explore_bits: Vec<u32>,
+    /// Hover name from the first area slot; `None` skips the place label.
+    pub area_name: Option<String>,
+    /// DBC hit rect `(top, left, bottom, right)` in detail-frame pixels.
+    pub hit_rect: (u32, u32, u32, u32),
+}
+
 /// One zone row on the native world map.
 #[derive(Clone, Debug, Default)]
 pub struct MapZoneSnap {
@@ -230,6 +395,30 @@ pub struct MapZoneSnap {
     pub loc_rect: (f32, f32, f32, f32),
     /// `Interface\WorldMap\<map_file>\` art folder stem.
     pub map_file: String,
+    /// Sub-area / place names for the zone art (revealed overlays only).
+    pub places: Vec<MapPlaceSnap>,
+    /// Town / flight / dungeon POIs projected onto this zone's art.
+    pub landmarks: Vec<MapLandmarkSnap>,
+    /// Fog overlays for this zone; paint filters by [`Snapshot::map_explored`].
+    pub overlays: Vec<MapOverlaySnap>,
+}
+
+/// One continent on the Azeroth (world-sheet) overview.
+#[derive(Clone, Debug, Default)]
+pub struct MapContinentSheetSnap {
+    pub name: String,
+    pub map_file: String,
+    pub map_id: u32,
+    /// Loc rect for continent UV ↔ world.
+    pub loc_rect: (f32, f32, f32, f32),
+    /// Placement on the world sheet `(u0, v0, u1, v1)`.
+    pub world_rect: (f32, f32, f32, f32),
+    /// `WorldMapContinent.dbc` projection (world-level player UV).
+    pub offset_u: f32,
+    pub offset_v: f32,
+    pub scale: f32,
+    /// Highlight BLP crop `(texPctX, texPctY)` — longer tile axis is 1.0.
+    pub highlight_tex_pct: (f32, f32),
 }
 
 /// Customization dial maxima for the selected race/sex on the create screen.
@@ -252,17 +441,58 @@ pub struct EquipSlotSnap {
     pub empty: bool,
     /// Item template entry (0 when empty).
     pub entry: u32,
+    /// Instance guid (0 when empty / inspect-visible-only); host resolves enchant lines from it.
+    pub guid: u64,
+}
+
+/// One primary / armor row: unbuffed base, gear/buff halves, and the clamped total.
+/// Matches stock `UnitStat` / `UnitArmor` decomposition (`PaperDollFrame_SetStats`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StatParts {
+    /// Raw − pos − neg (unbuffed).
+    pub base: i32,
+    /// Positive buff / gear (`PLAYER_FIELD_POSSTAT*` / resistance pos), ≥ 0.
+    pub pos: i32,
+    /// Negative buff (`PLAYER_FIELD_NEGSTAT*` / resistance neg), ≤ 0.
+    pub neg: i32,
+    /// `max(0, raw)` shown as the final value.
+    pub value: i32,
+}
+
+impl StatParts {
+    /// Build from the raw field and the two buff halves (stock UnitStat / UnitArmor math).
+    pub fn from_raw(raw: i32, pos: i32, neg: i32) -> Self {
+        Self {
+            base: raw - pos - neg,
+            pos,
+            neg,
+            value: raw.max(0),
+        }
+    }
+
+    pub fn has_bonus(&self) -> bool {
+        self.pos != 0 || self.neg != 0
+    }
 }
 
 /// Main character stats for the C panel.
 #[derive(Clone, Debug, Default)]
 pub struct CharStatsSnap {
-    pub strength: i32,
-    pub agility: i32,
-    pub stamina: i32,
-    pub intellect: i32,
-    pub spirit: i32,
-    pub armor: i32,
+    pub strength: StatParts,
+    pub agility: StatParts,
+    pub stamina: StatParts,
+    pub intellect: StatParts,
+    pub spirit: StatParts,
+    pub armor: StatParts,
+    /// Live combat rates from player fields (already percents on the wire).
+    pub melee_crit: f32,
+    pub ranged_crit: f32,
+    pub dodge: f32,
+    pub parry: f32,
+    pub block: f32,
+    /// Effective melee / ranged attack power (`base + pos + neg`, floored at 0).
+    pub melee_ap: i32,
+    pub ranged_ap: i32,
 }
 
 /// Current-instance dungeon progress (from SoloDun addon).
@@ -276,6 +506,15 @@ pub struct DungeonSnap {
     pub player_y: f32,
 }
 
+/// One gossip menu option (label + stock `GOSSIP_ICON` type name).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GossipOptionSnap {
+    pub label: String,
+    /// Lowercase type from the client's icon table (`"vendor"`, `"binder"`, `"gossip"`, …).
+    /// Painted as `Interface\GossipFrame\<type>GossipIcon`.
+    pub icon_type: String,
+}
+
 /// Which exclusive dialog is showing (native StaticPopup stand-in).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfirmKind {
@@ -284,10 +523,15 @@ pub enum ConfirmKind {
     AutoEquipBind { index: u32 },
     UseBind,
     PartyInvite,
+    /// Innkeeper hearthstone bind (`CONFIRM_BINDER`).
+    Binder,
     DeathRelease,
     DeathResurrect,
     DeathRecover,
+    /// Spirit healer confirm (wire name leftover; Soloroth: sickness only).
     DeathXpLoss,
+    /// Stock `GlueDialog` (status / confirm) mirrored into the Adapta modal on glue screens.
+    GlueDialog,
 }
 
 /// One exclusive confirm / death / invite dialog.
@@ -302,6 +546,8 @@ pub struct ConfirmDialogSnap {
     /// Optional third button (soulstone / self-res).
     pub alt: Option<String>,
     pub icon: Option<String>,
+    /// Accept is live (false while corpse reclaim delay counts down).
+    pub ok_enabled: bool,
 }
 
 /// Inspect / observe another player's paperdoll (no honor).
@@ -309,6 +555,7 @@ pub struct ConfirmDialogSnap {
 pub struct InspectSnap {
     pub name: String,
     pub level: u8,
+    pub class_id: u8,
     pub class_name: String,
     pub guid: u64,
     pub equipment: Vec<EquipSlotSnap>,
@@ -325,22 +572,42 @@ pub struct Snapshot {
     pub char_stats: CharStatsSnap,
     pub skills: Vec<SkillSnap>,
     pub target: UnitSnap,
+    /// `targettarget` — whom the current target is targeting.
+    pub targettarget: UnitSnap,
     pub pet: UnitSnap,
     pub party: Vec<UnitSnap>,
+    /// Parallel to [`Self::party`]: each member's `partyNtarget` face.
+    pub party_targets: Vec<UnitSnap>,
     pub xp: f32,
     pub xp_max: f32,
     pub cast_name: Option<String>,
     pub cast_frac: f32,
+    /// Elapsed cast time in seconds (shown as `elapsed / total`).
+    pub cast_elapsed: f32,
+    /// Total cast window in seconds (grows with pushback).
+    pub cast_total: f32,
+    /// Cast-bar face while casting: product art for CREATE_ITEM crafts, else the spell icon.
+    pub cast_icon: Option<String>,
+    /// True when the cast can be interrupted (tints the bar).
+    pub cast_interruptible: bool,
     pub actions: Vec<ActionSlot>,
     /// Flat backpack (page 0); kept for strip free/used counts.
     pub bag: Vec<BagSlot>,
     /// Backpack + equipped bags as switchable pages.
     pub bag_pages: Vec<BagPage>,
-    /// Bank vault slots (24) while the bank window is open.
+    /// Four equipped bag faces (inv 19–22), always length 4 while in world.
+    pub bag_faces: Vec<BagFaceSnap>,
+    /// Bank vault (24) ‖ bank-bag contents while the bank window is open.
     pub bank: Vec<BagSlot>,
+    /// Six bank bag faces (inv 63–68) while the bank window is open.
+    pub bank_bag_faces: Vec<BagFaceSnap>,
     /// Open tradeskill / craft recipe rows.
     pub craft: Vec<CraftRow>,
     pub craft_title: String,
+    /// Open line's current skill (value + permanent bonus); header shows `title（rank/max）`.
+    pub craft_rank: u32,
+    /// Open line's skill cap (max + permanent bonus).
+    pub craft_max: u32,
     /// Free bag slots (all bags the product counts).
     pub bag_free: u32,
     pub bag_used: u32,
@@ -352,6 +619,8 @@ pub struct Snapshot {
     pub merchant: Vec<ItemRow>,
     pub trainer: Vec<ItemRow>,
     pub spells: Vec<ItemRow>,
+    /// Skill-line tabs for the spellbook (offsets into `spells`).
+    pub spell_tabs: Vec<SpellTabSnap>,
     /// Legacy line list (unused once talent_nodes are filled).
     pub talents: Vec<String>,
     pub talent_tabs: Vec<TalentTabSnap>,
@@ -359,12 +628,16 @@ pub struct Snapshot {
     pub talent_points: u32,
     /// Gossip greeting text (may be empty while pending).
     pub gossip_text: String,
-    /// Gossip option labels (clickable).
-    pub gossip: Vec<String>,
+    /// Gossip options (clickable; each carries its stock icon type).
+    pub gossip: Vec<GossipOptionSnap>,
     pub tooltip: Option<String>,
     pub farm: FarmSnap,
     pub achievements: AchSnap,
     pub dungeon: DungeonSnap,
+    /// Find Herbs (left of minimap).
+    pub track_herbs: TrackButtonSnap,
+    /// Find Minerals (left of minimap, under herbs).
+    pub track_minerals: TrackButtonSnap,
     pub chars: Vec<CharRow>,
     pub selected_char: usize,
     pub create_races: Vec<CreateRaceSnap>,
@@ -381,13 +654,21 @@ pub struct Snapshot {
     pub pos_x: f32,
     pub pos_y: f32,
     pub pos_z: f32,
-    /// World-map continents (name) for the native M panel.
+    /// World-map continents (name) for the native M panel tabs.
     pub map_continents: Vec<String>,
+    /// All continents for the Azeroth world-sheet overview.
+    pub map_world_sheets: Vec<MapContinentSheetSnap>,
     /// Continent art stem + loc rect for the selected continent tab.
     pub map_continent_file: String,
     pub map_continent_rect: (f32, f32, f32, f32),
     /// Zones for the selected continent: (name, map_id, center_x, center_y).
     pub map_zones: Vec<MapZoneSnap>,
+    /// Player's continent index for map open (`SetMapToCurrentZone`); `None` → Azeroth sheet.
+    pub map_player_continent: Option<usize>,
+    /// Player's zone index on that continent; `None` = continent overview.
+    pub map_player_zone: Option<usize>,
+    /// `PLAYER_EXPLORED_ZONES` (64 dwords) — gates zone-map overlay fog.
+    pub map_explored: Vec<u32>,
     pub minimap_rect: Option<Rect>,
     pub options: OptionsSnap,
     pub keybinds: Vec<KeybindSnap>,
@@ -397,4 +678,11 @@ pub struct Snapshot {
     pub modal: Option<ConfirmDialogSnap>,
     /// Target player inspect faces while the observe panel is open.
     pub inspect: Option<InspectSnap>,
+    /// Standing spell wants an item (Disenchant, enchant scroll, poison, …):
+    /// bag left-click binds instead of picking up.
+    pub wants_item_target: bool,
+    /// Target overhead HP when option on and unit within range / on screen.
+    pub target_overhead: Option<TargetOverheadSnap>,
+    /// Active fly-to-bag loot icons.
+    pub loot_fx: Vec<LootFxSnap>,
 }

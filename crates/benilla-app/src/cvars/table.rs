@@ -375,9 +375,26 @@ pub(crate) const REGISTERED: &[Registered] = &[
     same("mouseInvertPitch", "0"),
     ours(
         "autoLootDefault",
-        "0",
-        "1.12 has no auto-loot CVar at all — vanilla offers only the shift gesture, so OFF \
-         IS the reference's own behaviour; the spelling is era's",
+        "1",
+        "Soloroth product default ON (GUIDE); 1.12 only auto-looted on Shift — spelling is era's",
+    ),
+    // Soloroth native UI: item / money icons arc into the bag button.
+    ours(
+        "ShowLootFx",
+        "1",
+        "product option: fly-to-bag loot animation; stock uses FrameXML ITEM_PUSH",
+    ),
+    // Soloroth native UI: action-bar / buff·debuff hover shows expanded spell (or item) text.
+    ours(
+        "ShowSpellTips",
+        "1",
+        "product option for native action/aura hover descriptions; stock always shows GameTooltip",
+    ),
+    // Soloroth native UI: current target HP above its head while within nameplate range.
+    ours(
+        "ShowTargetOverheadHp",
+        "1",
+        "product option: draw selected target health over its head within 20 yd; stock uses V-key nameplates",
     ),
     // The overhead-name gates, registered at `0x6c7470` into mask `0xce8720`: `UnitNamePlayer`
     // (`0x86c694`) "1" (`0x82e748`), `UnitNameNPC` (`0x86c6a4`) and `UnitNameOwn` (`0x86c6b0`) "0"

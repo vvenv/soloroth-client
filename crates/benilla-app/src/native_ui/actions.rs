@@ -1,29 +1,28 @@
 //! Route [`soloroth_ui::input::Action`] into game commands.
 
 use bevy::prelude::*;
-use benilla_protocol::messages::ACTION_KIND_SPELL;
-use benilla_ui::script::SelectionRequest;
+use benilla_protocol::messages::{ACTION_KIND_ITEM, ACTION_KIND_SPELL};
 use soloroth_ui::input::Action;
 use soloroth_ui::product::{self, hit as phit};
 use soloroth_ui::quad::HitId;
 use soloroth_ui::snapshot::{BagSlot, ConfirmKind, Snapshot};
 
 use crate::cvars::Cvars;
-use crate::spell::ScriptCast;
-use crate::target::ScriptSelect;
 use crate::ui_action::ActionBarSteps;
 use crate::glue_session::roster::{send_pick, IntroEyes, Roster};
 use crate::net::{CharPick, CharRequest, ChatKind, ClientCommand, NetCommands};
 use crate::ui_bank::BankOpen;
 use crate::ui_gossip::GossipState;
 use crate::ui_loot::{LootConfig, LootState, NativeLootTake};
+use super::loot_fx::NativeLootFx;
 use crate::ui_merchant::MerchantOpen;
 use crate::ui_trainer::TrainerOpen;
 
 use super::{
     NativeAuraIds, NativeBagSlots, NativeBagSortReq, NativeBagUse, NativeBagUses, NativeBarPresses,
-    NativeCraftIds, NativeFarm, NativeLog, NativeMapZones, NativeNpcCloseReq,
-    NativePlayerPos, NativeSpellIds, NativeTalentIds, NativeTeleBack,
+    NativeCastReq, NativeCastReqs, NativeClearPartyInvite, NativeCraftIds, NativeFarm, NativeLog,
+    NativeFollowReq, NativeInvClicks, NativeMapZones, NativeNpcCloseReq, NativePlayerPos,
+    NativeSelectReq, NativeSpellIds, NativeTalentIds, NativeTeleBack,
 };
 
 /// Apply one host action; returns whether the app should quit.
@@ -38,32 +37,38 @@ pub(super) fn apply(
     log: &mut NativeLog,
     bags: &NativeBagSlots,
     bag_uses: &mut NativeBagUses,
+    inv_clicks: &mut NativeInvClicks,
     talents: &NativeTalentIds,
     spells: &NativeSpellIds,
     craft_ids: &NativeCraftIds,
-    loot: Option<&mut LootConfig>,
     loot_state: Option<&mut LootState>,
+    loot_cfg: Option<&mut LootConfig>,
+    loot_fx: Option<&mut NativeLootFx>,
     merchant: Option<&MerchantOpen>,
     trainer: Option<&TrainerOpen>,
     gossip: Option<&GossipState>,
     bank: Option<&BankOpen>,
+    self_guid: Option<u64>,
     farm: &mut NativeFarm,
     npc_close: &mut NativeNpcCloseReq,
-    cvars: Option<&mut Cvars>,
+    mut cvars: Option<&mut Cvars>,
     tele_back: &mut NativeTeleBack,
     player_pos: &NativePlayerPos,
     map_zones: &NativeMapZones,
     bag_sort: &mut NativeBagSortReq,
     aura_ids: &NativeAuraIds,
-    script_select: Option<&mut ScriptSelect>,
-    script_cast: Option<&mut ScriptCast>,
+    select_req: &mut NativeSelectReq,
+    follow_req: &mut NativeFollowReq,
+    cast_reqs: &mut NativeCastReqs,
+    clear_party: &mut NativeClearPartyInvite,
     action_bar: Option<&mut ActionBarSteps>,
     frame_snap: Option<&Snapshot>,
-    script: Option<&mut benilla_ui::script::UiScript>,
+    mut script: Option<&mut benilla_ui::script::UiScript>,
     items: Option<&crate::items::Items>,
-    party: Option<&mut crate::ui_party::GroupState>,
     death_net: Option<&mut crate::death::DeathNet>,
+    death_latches: Option<&mut crate::death::DeathLatches>,
     pending_use: Option<&mut crate::ui_bind_confirm::PendingBindOnUse>,
+    binder: Option<&mut crate::ui_binder::BinderState>,
 ) -> bool {
     match action {
         Action::Quit | Action::GlueBack => return true,
@@ -99,13 +104,28 @@ pub(super) fn apply(
             }
         }
         Action::GlueSelect(i) => {
+            if let Some(script) = script.as_deref_mut() {
+                let _ = script.run(&format!("SelectCharacter({})", i + 1));
+            }
             log.push(format!("选择角色 #{}", i + 1));
         }
         Action::GlueCreate => {
+            if let Some(script) = script.as_deref_mut() {
+                let _ = script.run(r#"SetGlueScreen("charcreate")"#);
+            }
             log.push("创建角色：选择种族 / 职业并输入名字".into());
+        }
+        Action::GlueCreateCancel => {
+            if let Some(script) = script.as_deref_mut() {
+                let _ = script.run(r#"SetGlueScreen("charselect")"#);
+                let _ = script.run(&format!("SelectCharacter({})", selected + 1));
+            }
         }
         Action::GlueCreateOk => {
             // Filled by host wrapper that has create catalog + name from UiState.
+        }
+        Action::GlueSyncCreate => {
+            // Host wrapper syncs dials after apply (needs UiState).
         }
         Action::ActionButton(i) => {
             bar.0.push(i);
@@ -128,6 +148,7 @@ pub(super) fn apply(
         | Action::ToggleBags
         | Action::ToggleSpellbook
         | Action::ToggleCharacter
+        | Action::ToggleSkills
         | Action::ToggleTalents
         | Action::ToggleMap
         | Action::ToggleEsc
@@ -138,118 +159,278 @@ pub(super) fn apply(
         | Action::CompanionTabPet
         | Action::CompanionTabMount
         | Action::DungeonProgressToggle => {}
-        Action::ClosePanel => {}
-        Action::CloseNpc => {
-            queue_npc_closes(npc_close, loot_state.as_deref(), merchant, trainer, gossip, bank);
-        }
-        Action::BankSlot(i) => {
-            if let Some(c) = commands {
-                let wire_slot = 39 + i as u8;
-                let _ = c.0.send(ClientCommand::AutoStoreBankItem {
-                    bag: 255,
-                    slot: wire_slot,
+        Action::ToggleTrack { spell_id, active } => {
+            if active {
+                if let Some(c) = commands {
+                    let _ = c.0.send(ClientCommand::CancelAura { spell_id });
+                    log.push(format!("关闭追踪 #{spell_id}"));
+                }
+            } else {
+                cast_reqs.0.push(NativeCastReq {
+                    spell_id,
+                    trade_count: None,
                 });
-                log.push("取出银行物品".into());
             }
         }
-        Action::Craft(i) => {
-            if let Some(&spell_id) = craft_ids.0.get(i as usize) {
-                if spell_id != 0 {
-                    if let Some(cast) = script_cast {
-                        crate::ui_tradeskill::do_trade_skill(cast, spell_id, 1);
-                        log.push(format!("制造法术 #{spell_id}"));
-                    }
+        Action::ToggleBank => {
+            if bank.is_some_and(|b| b.is_open()) {
+                npc_close.bank = true;
+            } else if let (Some(c), Some(guid)) = (commands, self_guid) {
+                let _ = c.0.send(ClientCommand::BankerActivate { guid });
+                log.push("打开银行".into());
+            } else {
+                log.push("银行：角色未就绪".into());
+            }
+        }
+        Action::ChatSay { text } => {
+            if let Some(server_cmd) =
+                handle_autoloot_slash(&text, log, cvars.as_deref_mut(), loot_cfg, loot_fx)
+            {
+                if let (Some(cmd), Some(c)) = (server_cmd, commands) {
+                    let _ = c.0.send(ClientCommand::Chat {
+                        kind: ChatKind::Say,
+                        target: None,
+                        text: cmd,
+                        language: None,
+                    });
+                }
+            } else {
+                say(commands, log, &text);
+            }
+        }
+        Action::ClosePanel => {}
+        Action::CloseNpc(key) => {
+            queue_npc_close(npc_close, key);
+        }
+        Action::BankSlot(i) => {
+            if let (Some(c), Some(snap)) = (commands, frame_snap) {
+                if let Some(slot) = snap.bank.get(i as usize).filter(|s| !s.empty) {
+                    let _ = c.0.send(ClientCommand::AutoStoreBankItem {
+                        bag: slot.wire_bag,
+                        slot: slot.wire_slot,
+                    });
+                    log.push("取出银行物品".into());
                 }
             }
         }
-        Action::CraftAll(i) => {
-            if let Some(&spell_id) = craft_ids.0.get(i as usize) {
-                if spell_id != 0 {
-                    let count = 999;
-                    if let Some(cast) = script_cast {
-                        crate::ui_tradeskill::do_trade_skill(cast, spell_id, count);
-                        log.push(format!("批量制造 #{spell_id} ×{count}"));
+        Action::BagFacePlace {
+            face_wire,
+            from_page,
+            from_index,
+        } => {
+            if let (Some(c), Some(snap)) = (commands, frame_snap) {
+                if let Some(src) = bag_slot_at(snap, from_page, from_index) {
+                    send_bag_to_face(c, src.wire_bag, src.wire_slot, face_wire);
+                    log.push("装备背包".into());
+                }
+            }
+        }
+        Action::BagFaceUnequip { face_wire } => {
+            if let Some(c) = commands {
+                let _ = c.0.send(ClientCommand::AutoStoreBagItem {
+                    src_bag: 255,
+                    src_slot: face_wire,
+                    dst_bag: 255,
+                });
+                log.push("卸下背包".into());
+            }
+        }
+        Action::BagFaceSwap {
+            from_wire,
+            to_wire,
+        } => {
+            if let Some(c) = commands {
+                let _ = c.0.send(ClientCommand::SwapInvItem {
+                    src_slot: from_wire,
+                    dst_slot: to_wire,
+                });
+                log.push("交换背包栏".into());
+            }
+        }
+        Action::BagFaceToSlot {
+            face_wire,
+            to_page,
+            to_index,
+        } => {
+            if let (Some(c), Some(snap)) = (commands, frame_snap) {
+                if let Some(dst) = bag_slot_at(snap, to_page, to_index) {
+                    if dst.wire_bag == 255 {
+                        let _ = c.0.send(ClientCommand::SwapInvItem {
+                            src_slot: face_wire,
+                            dst_slot: dst.wire_slot,
+                        });
+                    } else {
+                        let _ = c.0.send(ClientCommand::SwapItem {
+                            src_bag: 255,
+                            src_slot: face_wire,
+                            dst_bag: dst.wire_bag,
+                            dst_slot: dst.wire_slot,
+                        });
                     }
+                    log.push("卸下背包".into());
+                }
+            }
+        }
+        Action::BuyBankSlot => {
+            if let (Some(c), Some(b)) = (commands, bank) {
+                if let Some(guid) = b.banker {
+                    let _ = c.0.send(ClientCommand::BuyBankSlot { guid });
+                    log.push("购买银行背包栏…".into());
+                }
+            }
+        }
+        Action::Craft { index, count } => {
+            if let Some(&spell_id) = craft_ids.0.get(index as usize) {
+                if spell_id != 0 {
+                    let n = count.max(1);
+                    cast_reqs.0.push(NativeCastReq {
+                        spell_id,
+                        trade_count: Some(n),
+                    });
+                    log.push(format!("制造法术 #{spell_id} ×{n}"));
+                }
+            }
+        }
+        Action::CraftAll { index, count } => {
+            if let Some(&spell_id) = craft_ids.0.get(index as usize) {
+                if spell_id != 0 {
+                    let n = count.max(1);
+                    cast_reqs.0.push(NativeCastReq {
+                        spell_id,
+                        trade_count: Some(n),
+                    });
+                    log.push(format!("批量制造 #{spell_id} ×{n}"));
                 }
             }
         }
         Action::BankSort => {
             if let (Some(c), Some(snap)) = (commands, frame_snap) {
-                let mut indexed: Vec<(usize, &soloroth_ui::snapshot::BagSlot)> = snap
-                    .bank
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| !s.empty)
-                    .collect();
-                if indexed.len() < 2 {
+                // Flat list is already vault ‖ bank bags (see fill_bank).
+                let filled = snap.bank.iter().filter(|s| !s.empty).count();
+                if filled == 0 {
                     log.push("银行无需整理".into());
                 } else {
-                    indexed.sort_by(|a, b| {
-                        a.1.class
-                            .cmp(&b.1.class)
-                            .then(b.1.quality.cmp(&a.1.quality))
-                            .then(a.1.name.cmp(&b.1.name))
-                    });
-                    let mut slots_sorted: Vec<u8> =
-                        indexed.iter().map(|(_, s)| s.wire_slot).collect();
-                    slots_sorted.sort_unstable();
-                    let mut desired: Vec<(u8, u64)> = indexed
-                        .iter()
-                        .map(|(_, s)| (s.wire_slot, s.guid))
-                        .collect();
-                    for (i, &dst_slot) in slots_sorted.iter().enumerate() {
-                        let want_guid = indexed[i].1.guid;
-                        let Some(cur_i) = desired.iter().position(|&(_, g)| g == want_guid) else {
-                            continue;
-                        };
-                        let src_slot = desired[cur_i].0;
-                        if src_slot == dst_slot {
-                            continue;
+                    let swaps = soloroth_ui::bag_sort::plan_pack_swaps(&snap.bank);
+                    if swaps.is_empty() {
+                        log.push("银行无需整理".into());
+                    } else {
+                        for sw in &swaps {
+                            if sw.src_bag == 255 && sw.dst_bag == 255 {
+                                let _ = c.0.send(ClientCommand::SwapInvItem {
+                                    src_slot: sw.src_slot,
+                                    dst_slot: sw.dst_slot,
+                                });
+                            } else {
+                                let _ = c.0.send(ClientCommand::SwapItem {
+                                    dst_bag: sw.dst_bag,
+                                    dst_slot: sw.dst_slot,
+                                    src_bag: sw.src_bag,
+                                    src_slot: sw.src_slot,
+                                });
+                            }
                         }
-                        let _ = c.0.send(ClientCommand::SwapInvItem { src_slot, dst_slot });
-                        if let Some(other) = desired.iter().position(|&(s, _)| s == dst_slot) {
-                            desired.swap(cur_i, other);
-                        } else {
-                            desired[cur_i].0 = dst_slot;
-                        }
+                        log.push(format!("已整理银行 {filled} 格"));
                     }
-                    log.push(format!("已整理银行 {} 格", indexed.len()));
                 }
             }
         }
         Action::Unequip(slot) => {
-            if let Some(c) = commands {
-                let _ = c.0.send(ClientCommand::AutoStoreBagItem {
-                    src_bag: 255,
-                    src_slot: slot,
-                    dst_bag: 255,
-                });
-                log.push(format!("卸下装备槽 {slot}"));
-            }
+            // Drain checks item-target spells (Disenchant / enchant scroll) before unequip.
+            inv_clicks.0.push(slot);
         }
-        Action::PlaceSpellOnBar { spell_id } => {
+        Action::PlaceSpellOnBar {
+            spell_id,
+            wire_slot,
+        } => {
             let Some(bar) = action_bar else {
                 return false;
             };
-            // ActionBarSteps already holds ActionSlots; avoid a second Res (B0002).
-            let empty = (0..12u8).find(|s| {
-                bar.button(u32::from(*s) + 1)
-                    .map(|b| b.action == 0)
-                    .unwrap_or(true)
-            });
-            let Some(slot) = empty else {
-                log.push("动作条已满".into());
-                return false;
+            let slot = match wire_slot {
+                Some(s) => s,
+                None => {
+                    // First empty main-bar well (wire 0..12).
+                    let empty = (0..12u8).find(|s| {
+                        bar.button(u32::from(*s) + 1)
+                            .map(|b| b.action == 0)
+                            .unwrap_or(true)
+                    });
+                    let Some(s) = empty else {
+                        log.push("动作条已满".into());
+                        return false;
+                    };
+                    s
+                }
             };
             let packed = (u32::from(ACTION_KIND_SPELL) << 24) | spell_id;
             bar.set(u32::from(slot) + 1, packed);
             log.push(format!("放置法术 #{spell_id}"));
         }
+        Action::PlaceItemOnBar { entry, wire_slot } => {
+            let Some(bar) = action_bar else {
+                return false;
+            };
+            if let Some(items) = items {
+                if let Some(tpl) =
+                    items.template(entry, 0, crate::query_cache::Ask::Read)
+                {
+                    if !tpl.placeable_on_action_bar() {
+                        log.push("无法放到动作条".into());
+                        return false;
+                    }
+                }
+            }
+            let packed = (u32::from(ACTION_KIND_ITEM) << 24) | entry;
+            bar.set(u32::from(wire_slot) + 1, packed);
+            log.push(format!("放置物品 #{entry}"));
+        }
+        Action::ActionSwap {
+            from_wire,
+            to_wire,
+        } => {
+            let Some(bar) = action_bar else {
+                return false;
+            };
+            let from_packed = bar
+                .button(u32::from(from_wire) + 1)
+                .map(|b| (u32::from(b.kind) << 24) | b.action)
+                .unwrap_or(0);
+            let to_packed = bar
+                .button(u32::from(to_wire) + 1)
+                .map(|b| (u32::from(b.kind) << 24) | b.action)
+                .unwrap_or(0);
+            bar.set(u32::from(to_wire) + 1, from_packed);
+            bar.set(u32::from(from_wire) + 1, to_packed);
+            log.push("已移动动作条技能".into());
+        }
+        Action::ActionClear { wire } => {
+            let Some(bar) = action_bar else {
+                return false;
+            };
+            bar.set(u32::from(wire) + 1, 0);
+            log.push("已清除动作条格".into());
+        }
         Action::KeybindSet { command, key } => {
             if let Some(script) = script {
+                // Replace like BindingUI: clear this command's keys, then bind the new chord.
+                let old: Vec<String> = script
+                    .keybind_snapshot()
+                    .into_iter()
+                    .filter(|(cmd, _)| cmd.eq_ignore_ascii_case(&command))
+                    .flat_map(|(_, ks)| ks)
+                    .collect();
+                let mut clear = String::new();
+                for k in &old {
+                    clear.push_str(&format!(r#"SetBinding("{k}", nil) "#));
+                }
                 let set = script.current_binding_set();
-                let lua = format!(r#"SetBinding("{key}", "{command}") SaveBindings({set})"#);
+                let lua = format!(
+                    r#"{clear}if SetBinding("{key}", "{command}") then SaveBindings({set}) else error("invalid key") end"#
+                );
                 if let Err(e) = script.run(&lua) {
+                    // Restore prior keys if the new chord was refused.
+                    for k in &old {
+                        let _ = script.run(&format!(r#"SetBinding("{k}", "{command}")"#));
+                    }
                     log.push(format!("绑定失败：{e}"));
                 } else {
                     log.push(format!("{command} ← {key}"));
@@ -282,9 +463,7 @@ pub(super) fn apply(
             }
         }
         Action::SelectUnit { token } => {
-            if let Some(select) = script_select {
-                let _ = select.select(SelectionRequest::Unit(token));
-            }
+            select_req.0 = Some(token);
         }
         Action::BagSwap {
             from_page,
@@ -296,6 +475,43 @@ pub(super) fn apply(
                 if let (Some(src), Some(dst)) = (
                     bag_slot_at(snap, from_page, from_index),
                     bag_slot_at(snap, to_page, to_index),
+                ) {
+                    let _ = c.0.send(ClientCommand::SwapItem {
+                        src_bag: src.wire_bag,
+                        src_slot: src.wire_slot,
+                        dst_bag: dst.wire_bag,
+                        dst_slot: dst.wire_slot,
+                    });
+                }
+            }
+        }
+        Action::BagBankSwap {
+            bag_page,
+            bag_index,
+            bank_index,
+        } => {
+            if let (Some(c), Some(snap)) = (commands, frame_snap) {
+                if let (Some(src), Some(dst)) = (
+                    bag_slot_at(snap, bag_page, bag_index),
+                    snap.bank.get(bank_index as usize),
+                ) {
+                    let _ = c.0.send(ClientCommand::SwapItem {
+                        src_bag: src.wire_bag,
+                        src_slot: src.wire_slot,
+                        dst_bag: dst.wire_bag,
+                        dst_slot: dst.wire_slot,
+                    });
+                }
+            }
+        }
+        Action::BankSwap {
+            from_index,
+            to_index,
+        } => {
+            if let (Some(c), Some(snap)) = (commands, frame_snap) {
+                if let (Some(src), Some(dst)) = (
+                    snap.bank.get(from_index as usize),
+                    snap.bank.get(to_index as usize),
                 ) {
                     let _ = c.0.send(ClientCommand::SwapItem {
                         src_bag: src.wire_bag,
@@ -330,25 +546,45 @@ pub(super) fn apply(
                 }
             }
         }
-        Action::ToggleCombatDamage => {
+        Action::ToggleSpellTips => {
             if let Some(cvars) = cvars {
-                let on = !cvars.get("CombatDamage").is_some_and(|s| s != "0");
-                let _ = cvars.set("CombatDamage", if on { "1" } else { "0" });
+                let on = !cvars
+                    .get("ShowSpellTips")
+                    .map(|s| s != "0")
+                    .unwrap_or(true);
+                let _ = cvars.set("ShowSpellTips", if on { "1" } else { "0" });
                 log.push(if on {
-                    "战斗伤害数字：开".into()
+                    "技能说明：开".into()
                 } else {
-                    "战斗伤害数字：关".into()
+                    "技能说明：关".into()
                 });
             }
         }
-        Action::TogglePlayerGuildName => {
+        Action::ToggleTargetOverhead => {
             if let Some(cvars) = cvars {
-                let on = !cvars.get("UnitNamePlayerGuild").is_some_and(|s| s != "0");
-                let _ = cvars.set("UnitNamePlayerGuild", if on { "1" } else { "0" });
+                let on = !cvars
+                    .get("ShowTargetOverheadHp")
+                    .map(|s| s != "0")
+                    .unwrap_or(true);
+                let _ = cvars.set("ShowTargetOverheadHp", if on { "1" } else { "0" });
                 log.push(if on {
-                    "显示公会名：开".into()
+                    "目标头顶血量：开".into()
                 } else {
-                    "显示公会名：关".into()
+                    "目标头顶血量：关".into()
+                });
+            }
+        }
+        Action::ToggleLootFx => {
+            if let Some(cvars) = cvars {
+                let on = !cvars
+                    .get("ShowLootFx")
+                    .map(|s| s != "0")
+                    .unwrap_or(true);
+                let _ = cvars.set("ShowLootFx", if on { "1" } else { "0" });
+                log.push(if on {
+                    "拾取特效：开".into()
+                } else {
+                    "拾取特效：关".into()
                 });
             }
         }
@@ -380,34 +616,6 @@ pub(super) fn apply(
                     let _ = c.0.send(ClientCommand::LearnTalent { talent_id, rank });
                 }
                 log.push(format!("学习天赋 #{talent_id}"));
-            }
-        }
-        Action::ToggleAutoloot => {
-            if let Some(loot) = loot {
-                loot.auto_loot = !loot.auto_loot;
-                let on = loot.auto_loot;
-                if let Some(cvars) = cvars {
-                    let _ = cvars.set("autoLootDefault", if on { "1" } else { "0" });
-                }
-                say(
-                    commands,
-                    log,
-                    if on {
-                        ".solo autoloot on"
-                    } else {
-                        ".solo autoloot off"
-                    },
-                );
-            }
-        }
-        Action::ToggleLootSpam => {
-            if let Some(loot) = loot {
-                loot.show_loot_spam = !loot.show_loot_spam;
-                log.push(if loot.show_loot_spam {
-                    "详细拾取：开".into()
-                } else {
-                    "详细拾取：关".into()
-                });
             }
         }
         Action::VolumeDelta(d) => bump_volume(cvars, log, "MasterVolume", "主音量", d),
@@ -446,9 +654,11 @@ pub(super) fn apply(
                 loot_state,
                 commands,
                 script,
-                party,
+                clear_party,
                 death_net,
+                death_latches,
                 pending_use,
+                binder,
                 log,
             );
         }
@@ -460,9 +670,11 @@ pub(super) fn apply(
                 loot_state,
                 commands,
                 script,
-                party,
+                clear_party,
                 death_net,
+                death_latches,
                 pending_use,
+                binder,
                 log,
             );
         }
@@ -474,9 +686,11 @@ pub(super) fn apply(
                 loot_state,
                 commands,
                 script,
-                party,
+                clear_party,
                 death_net,
+                death_latches,
                 pending_use,
+                binder,
                 log,
             );
         }
@@ -492,6 +706,29 @@ pub(super) fn apply(
                         target: snap.target.guid,
                     });
                     log.push(format!("观察：{}", snap.target.name));
+                }
+            }
+        }
+        Action::UnitInvite => {
+            if let (Some(snap), Some(c)) = (frame_snap, commands) {
+                let name = snap.target.name.trim();
+                if snap.target.exists && !name.is_empty() {
+                    let _ = c.0.send(ClientCommand::GroupInvite {
+                        name: name.to_string(),
+                    });
+                    log.push(format!("邀请：{name}"));
+                }
+            }
+        }
+        Action::UnitFollow => {
+            if let Some(snap) = frame_snap {
+                if snap.target.exists {
+                    let token = if snap.target.select_token.is_empty() {
+                        "target".into()
+                    } else {
+                        snap.target.select_token.clone()
+                    };
+                    follow_req.0 = Some(token);
                 }
             }
         }
@@ -577,8 +814,15 @@ pub(super) fn apply(
                 log.push("没有上次传送位置".into());
             }
         }
-        Action::MapZone(_) | Action::MapZoomOut | Action::GlueLookNudge { .. } => {
-            // UI-only: zoom / look dials already applied in soloroth-ui::input.
+        Action::MapZone(_) | Action::MapZoomOut => {}
+        Action::GlueLookNudge { which, delta } => {
+            if let Some(script) = script.as_deref_mut() {
+                let _ = script.run(&format!(
+                    "CycleCharCustomization({}, {})",
+                    which + 1,
+                    delta
+                ));
+            }
         }
         Action::MapClick { u_milli, v_milli } => {
             let u = f32::from(u_milli) / 1000.0;
@@ -598,17 +842,6 @@ pub(super) fn apply(
                 );
             }
         }
-        Action::MapHere => {
-            remember_pos(tele_back, player_pos);
-            say(
-                commands,
-                log,
-                &format!(
-                    ".go xyz {} {} {} {}",
-                    player_pos.x, player_pos.y, player_pos.z, player_pos.map
-                ),
-            );
-        }
         Action::DungeonResetAll => {
             if let Some(c) = commands {
                 let _ = c.0.send(ClientCommand::ResetInstances);
@@ -627,35 +860,22 @@ pub(super) fn apply(
         }
         Action::FeatCmd(raw) => {
             note_farm_cmd(farm, raw);
-            feat(raw, commands, log, spells, script_cast);
+            feat(raw, commands, log, spells, cast_reqs);
         }
         _ => {}
     }
     false
 }
 
-fn queue_npc_closes(
-    npc_close: &mut NativeNpcCloseReq,
-    loot_state: Option<&LootState>,
-    merchant: Option<&MerchantOpen>,
-    trainer: Option<&TrainerOpen>,
-    gossip: Option<&GossipState>,
-    bank: Option<&BankOpen>,
-) {
-    if loot_state.is_some_and(|l| l.source().is_some()) {
-        npc_close.loot = true;
-    }
-    if merchant.is_some_and(|m| m.vendor.is_some()) {
-        npc_close.merchant = true;
-    }
-    if trainer.is_some_and(|t| t.trainer.is_some()) {
-        npc_close.trainer = true;
-    }
-    if gossip.is_some_and(|g| g.npc.is_some()) {
-        npc_close.gossip = true;
-    }
-    if bank.is_some_and(|b| b.is_open()) {
-        npc_close.bank = true;
+fn queue_npc_close(npc_close: &mut NativeNpcCloseReq, key: &str) {
+    match key {
+        "loot" => npc_close.loot = true,
+        "merchant" => npc_close.merchant = true,
+        "trainer" => npc_close.trainer = true,
+        "gossip" => npc_close.gossip = true,
+        "bank" => npc_close.bank = true,
+        "craft" => npc_close.craft = true,
+        _ => {}
     }
 }
 
@@ -688,7 +908,7 @@ fn feat(
     commands: Option<&NetCommands>,
     log: &mut NativeLog,
     spells: &NativeSpellIds,
-    script_cast: Option<&mut ScriptCast>,
+    cast_reqs: &mut NativeCastReqs,
 ) {
     let id = HitId(raw);
     if (phit::BOTS.0..phit::BOTS.0 + product::BOTS_BTNS.len() as u32).contains(&raw) {
@@ -755,11 +975,15 @@ fn feat(
     if (phit::COMP.0..phit::COMP.0 + product::COMPANIONS.len() as u32).contains(&raw) {
         let i = (raw - phit::COMP.0) as usize;
         if let Some(c) = product::COMPANIONS.get(i) {
-            if let Some(cast) = script_cast {
-                let ctx = cast.targeting.context();
-                cast.ladder.send_spell(c.spell_id, &ctx, false);
-                log.push(format!("召唤：{}", c.zh));
-            }
+            cast_reqs.0.push(NativeCastReq {
+                spell_id: c.spell_id,
+                trade_count: None,
+            });
+            log.push(format!(
+                "{}：{}",
+                if c.mount { "骑乘" } else { "召唤" },
+                c.zh
+            ));
         }
         return;
     }
@@ -771,10 +995,10 @@ fn feat(
         let i = (raw - phit::SPELL_CAST.0) as usize;
         if let Some(&spell_id) = spells.0.get(i) {
             if spell_id != 0 {
-                if let Some(cast) = script_cast {
-                    let ctx = cast.targeting.context();
-                    cast.ladder.send_spell(spell_id, &ctx, false);
-                }
+                cast_reqs.0.push(NativeCastReq {
+                    spell_id,
+                    trade_count: None,
+                });
             }
         }
     }
@@ -802,8 +1026,33 @@ fn remember_pos(tele_back: &mut NativeTeleBack, player_pos: &NativePlayerPos) {
     ));
 }
 
+/// Move / swap a container onto an equipped or bank bag face (`wire` 19–22 / 63–68).
+fn send_bag_to_face(commands: &NetCommands, src_bag: u8, src_slot: u8, face_wire: u8) {
+    if src_bag == 255 {
+        let _ = commands.0.send(ClientCommand::SwapInvItem {
+            src_slot,
+            dst_slot: face_wire,
+        });
+    } else {
+        let _ = commands.0.send(ClientCommand::SwapItem {
+            src_bag,
+            src_slot,
+            dst_bag: 255,
+            dst_slot: face_wire,
+        });
+    }
+}
+
 fn bag_slot_at(snap: &Snapshot, page: usize, index: u32) -> Option<&BagSlot> {
     let i = index as usize;
+    // Unified bag: prefer flat snap.bag (page ignored when a single concatenated page).
+    if snap.bag_pages.len() <= 1 || page == 0 {
+        return snap.bag.get(i).or_else(|| {
+            snap.bag_pages
+                .first()
+                .and_then(|p| p.slots.get(i))
+        });
+    }
     let page = page.min(snap.bag_pages.len().saturating_sub(1));
     snap.bag_pages
         .get(page)
@@ -823,6 +1072,76 @@ fn say(commands: Option<&NetCommands>, log: &mut NativeLog, text: &str) {
     }
 }
 
+/// `/autoloot …` product slash. `Some(None)` = handled locally; `Some(Some(cmd))` = also send
+/// `cmd` as chat (e.g. `.solo autoloot on`); `None` = not an autoloot slash.
+fn handle_autoloot_slash(
+    text: &str,
+    log: &mut NativeLog,
+    cvars: Option<&mut Cvars>,
+    loot_cfg: Option<&mut LootConfig>,
+    loot_fx: Option<&mut NativeLootFx>,
+) -> Option<Option<String>> {
+    let t = text.trim();
+    let rest = t
+        .strip_prefix("/autoloot")
+        .or_else(|| t.strip_prefix("/AUTOLOOT"))
+        .map(str::trim)?;
+    let mut parts = rest.split_whitespace();
+    let Some(head) = parts.next() else {
+        let kill = loot_cfg.as_ref().map(|c| c.auto_loot).unwrap_or(true);
+        let fx_on = cvars
+            .as_ref()
+            .and_then(|c| c.get("ShowLootFx"))
+            .map(|s| s != "0")
+            .unwrap_or(true);
+        log.push(format!(
+            "自动拾取：{}；拾取特效：{}",
+            if kill { "开" } else { "关" },
+            if fx_on { "开" } else { "关" }
+        ));
+        return Some(None);
+    };
+    match head {
+        "on" | "off" => {
+            let on = head == "on";
+            if let Some(cfg) = loot_cfg {
+                cfg.auto_loot = on;
+            }
+            if let Some(cvars) = cvars {
+                let _ = cvars.set("autoLootDefault", if on { "1" } else { "0" });
+            }
+            log.push(format!("击杀后自动拾取：{}", if on { "开" } else { "关" }));
+            Some(Some(format!(
+                ".solo autoloot {} quiet",
+                if on { "on" } else { "off" }
+            )))
+        }
+        "fx" => {
+            let sub = parts.next().unwrap_or("on");
+            let on = sub != "off";
+            if let Some(cvars) = cvars {
+                let _ = cvars.set("ShowLootFx", if on { "1" } else { "0" });
+            }
+            if let Some(fx) = loot_fx {
+                fx.enabled = on;
+            }
+            log.push(format!("拾取特效：{}", if on { "开" } else { "关" }));
+            Some(None)
+        }
+        "test" => {
+            if let Some(fx) = loot_fx {
+                fx.push_test();
+            }
+            log.push("拾取特效预览".into());
+            Some(None)
+        }
+        _ => {
+            log.push("用法：/autoloot on|off · /autoloot fx on|off · /autoloot test".into());
+            Some(None)
+        }
+    }
+}
+
 fn apply_modal(
     accept: bool,
     alt: bool,
@@ -830,14 +1149,18 @@ fn apply_modal(
     loot_state: Option<&mut LootState>,
     commands: Option<&NetCommands>,
     script: Option<&mut benilla_ui::script::UiScript>,
-    party: Option<&mut crate::ui_party::GroupState>,
+    clear_party: &mut NativeClearPartyInvite,
     death_net: Option<&mut crate::death::DeathNet>,
+    death_latches: Option<&mut crate::death::DeathLatches>,
     pending_use: Option<&mut crate::ui_bind_confirm::PendingBindOnUse>,
+    binder: Option<&mut crate::ui_binder::BinderState>,
     log: &mut NativeLog,
 ) {
-    let Some(kind) = frame_snap.and_then(|s| s.modal.as_ref().map(|m| m.kind.clone())) else {
+    let Some(modal) = frame_snap.and_then(|s| s.modal.as_ref()) else {
         return;
     };
+    let kind = modal.kind.clone();
+    let ok_enabled = modal.ok_enabled;
     match kind {
         ConfirmKind::LootBind { row } => {
             if accept {
@@ -888,72 +1211,140 @@ fn apply_modal(
             }
         }
         ConfirmKind::PartyInvite => {
-            if let Some(script) = script {
-                let chunk = if accept {
-                    "AcceptGroup()"
+            // Native UI has no lent call host; send the group packets directly.
+            if let Some(c) = commands {
+                let _ = c.0.send(if accept {
+                    ClientCommand::GroupAccept
                 } else {
-                    "DeclineGroup()"
+                    ClientCommand::GroupDecline
+                });
+                clear_party.0 = true;
+                log.push(if accept {
+                    "已接受组队".into()
+                } else {
+                    "已拒绝组队".into()
+                });
+            } else {
+                log.push("组队回应失败：无网络".into());
+            }
+        }
+        ConfirmKind::Binder => {
+            let Some(binder) = binder else {
+                log.push("设置炉石失败：无绑定状态".into());
+                return;
+            };
+            if accept {
+                let Some(npc) = binder.pending() else {
+                    log.push("设置炉石失败：没有待确认的旅店".into());
+                    return;
                 };
-                if let Err(e) = script.run(chunk) {
-                    log.push(format!("组队回应失败：{e}"));
+                if let Some(c) = commands {
+                    let _ = c.0.send(ClientCommand::BinderActivate { binder: npc });
+                    log.push("已确认设置炉石".into());
                 } else {
-                    if let Some(party) = party {
-                        party.pending_invite = None;
-                    }
-                    log.push(if accept {
-                        "已接受组队".into()
-                    } else {
-                        "已拒绝组队".into()
-                    });
+                    log.push("设置炉石失败：无网络".into());
                 }
+            } else {
+                binder.clear();
+                log.push("已取消设置炉石".into());
             }
         }
         ConfirmKind::DeathRelease => {
-            if let Some(script) = script {
-                let chunk = if alt {
-                    "UseSoulstone()"
+            // Native clicks never lend a script call host, so RepopMe()/UseSoulstone()
+            // would raise NO_HOST and leave the blocking death modal stuck.
+            if let Some(c) = commands {
+                if alt {
+                    let _ = c.0.send(ClientCommand::SelfRes);
+                    log.push("使用灵魂石".into());
                 } else if accept {
-                    "RepopMe()"
-                } else {
-                    return;
-                };
-                if let Err(e) = script.run(chunk) {
-                    log.push(format!("死亡操作失败：{e}"));
+                    let _ = c.0.send(ClientCommand::RepopRequest);
+                    log.push("释放灵魂".into());
                 }
+            } else {
+                log.push("死亡操作失败：无网络".into());
             }
         }
         ConfirmKind::DeathResurrect => {
-            if let Some(script) = script {
-                let chunk = if accept {
-                    "AcceptResurrect()"
+            if accept && !ok_enabled {
+                log.push("复活冷却中".into());
+                return;
+            }
+            let Some(offer) = death_net.and_then(|d| d.resurrect.take()) else {
+                log.push("复活回应失败：没有待处理的复活".into());
+                return;
+            };
+            if let Some(c) = commands {
+                let _ = c.0.send(ClientCommand::ResurrectResponse {
+                    caster: offer.caster,
+                    accept,
+                });
+                log.push(if accept {
+                    "已接受复活".into()
                 } else {
-                    "DeclineResurrect()"
-                };
-                if let Err(e) = script.run(chunk) {
-                    log.push(format!("复活回应失败：{e}"));
-                } else if !accept {
-                    if let Some(dn) = death_net {
-                        dn.resurrect = None;
-                    }
-                }
+                    "已拒绝复活".into()
+                });
+            } else {
+                log.push("复活回应失败：无网络".into());
             }
         }
         ConfirmKind::DeathRecover => {
             if accept {
-                if let Some(script) = script {
-                    if let Err(e) = script.run("RetrieveCorpse()") {
-                        log.push(format!("复活尸体失败：{e}"));
-                    }
+                if !ok_enabled {
+                    log.push("复活冷却中".into());
+                    return;
                 }
+                let corpse = death_net
+                    .as_ref()
+                    .and_then(|d| d.corpse_guid)
+                    .unwrap_or(0);
+                if let Some(c) = commands {
+                    let _ = c.0.send(ClientCommand::ReclaimCorpse { corpse });
+                    log.push("复活尸体".into());
+                } else {
+                    log.push("复活尸体失败：无网络".into());
+                }
+            } else if let Some(lat) = death_latches {
+                // Stock Cancel hides RECOVER_CORPSE until the next in-range edge.
+                lat.dismiss_recover();
+                log.push("已关闭尸体对话框".into());
             }
         }
         ConfirmKind::DeathXpLoss => {
             if accept {
-                if let Some(script) = script {
-                    if let Err(e) = script.run("AcceptXPLoss()") {
-                        log.push(format!("灵魂医者失败：{e}"));
-                    }
+                let Some(npc) = death_net.as_ref().and_then(|d| d.spirit_healer) else {
+                    log.push("灵魂医者失败：附近没有灵魂医者".into());
+                    return;
+                };
+                if let Some(c) = commands {
+                    let _ = c.0.send(ClientCommand::SpiritHealerActivate { npc });
+                    log.push("灵魂医者复活".into());
+                } else {
+                    log.push("灵魂医者失败：无网络".into());
                 }
+            } else if let Some(d) = death_net {
+                d.spirit_healer = None;
+                log.push("已取消灵魂医者".into());
+            }
+        }
+        ConfirmKind::GlueDialog => {
+            // Match stock GlueDialog_OnKeyDown / OnClick: Accept → button1; Decline → button2
+            // when present, else button1 (CANCEL status dialogs only have button1 = 取消).
+            let Some(script) = script else {
+                log.push("对话框失败：无 glue VM".into());
+                return;
+            };
+            let chunk = if alt {
+                "if GlueDialogButton3 and GlueDialogButton3:IsShown() then GlueDialogButton3:Click() end"
+            } else if accept {
+                "if GlueDialogButton1 and GlueDialogButton1:IsShown() then GlueDialogButton1:Click() end"
+            } else {
+                "if GlueDialogButton2 and GlueDialogButton2:IsShown() then \
+                   GlueDialogButton2:Click() \
+                 elseif GlueDialogButton1 and GlueDialogButton1:IsShown() then \
+                   GlueDialogButton1:Click() end"
+            };
+            if let Err(e) = script.run(chunk) {
+                log.push(format!("对话框失败：{e}"));
             }
         }
     }

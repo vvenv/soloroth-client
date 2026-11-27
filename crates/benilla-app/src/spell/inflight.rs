@@ -959,6 +959,7 @@ mod tests {
             app.world_mut().entity_mut(self_e).insert(Casting {
                 spell_id,
                 until: None,
+                duration_ms: 0,
             });
         }
 

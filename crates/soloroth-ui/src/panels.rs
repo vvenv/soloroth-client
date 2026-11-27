@@ -6,17 +6,26 @@ use crate::snapshot::{CraftRow, ItemRow, Snapshot};
 use crate::state::{id, UiState};
 use crate::tokens;
 
-const Z: u32 = 250;
-
 pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     if !state.map_open {
         state.map_canvas_rect = None;
+        state.map_menu = None;
+        state.map_hover_uv = None;
+    }
+    if !state.character_open {
+        state.char_model_rect = None;
+    }
+    if !state.inspect_open {
+        state.inspect_model_rect = None;
     }
     if state.spellbook_open {
         paint_spellbook(frame, state, snap);
     }
     if state.character_open {
         paint_character(frame, state, snap);
+    }
+    if state.skills_open {
+        paint_skills(frame, state, snap);
     }
     if state.inspect_open {
         paint_inspect(frame, state, snap);
@@ -34,13 +43,29 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         paint_keybinds(frame, state, snap);
     }
     if state.loot_open {
-        item_list(frame, state, snap, "拾取", &snap.loot, id::LOOT_BASE);
+        item_list(frame, state, snap, "loot", "拾取", &snap.loot, id::LOOT_BASE);
     }
     if state.merchant_open {
-        item_list(frame, state, snap, "商人", &snap.merchant, id::MERCHANT_BASE);
+        item_list(
+            frame,
+            state,
+            snap,
+            "merchant",
+            "商人",
+            &snap.merchant,
+            id::MERCHANT_BASE,
+        );
     }
     if state.trainer_open {
-        item_list(frame, state, snap, "训练师", &snap.trainer, id::TRAINER_BASE);
+        item_list(
+            frame,
+            state,
+            snap,
+            "trainer",
+            "训练师",
+            &snap.trainer,
+            id::TRAINER_BASE,
+        );
     }
     if state.gossip_open {
         gossip(frame, state, snap);
@@ -51,151 +76,585 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     if state.craft_open {
         paint_craft(frame, state, snap);
     }
+}
+
+/// Hover tip plate — call after panels / modal so z alone is not the only topmost signal.
+pub fn paint_tooltip(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     let tip = state.hover_tip.as_ref().or(snap.tooltip.as_ref());
     if let Some(tip) = tip {
-        let lines: Vec<&str> = tip.lines().filter(|l| !l.is_empty()).collect();
-        let line_h = 14.0;
-        let longest = lines.iter().map(|l| l.chars().count()).max().unwrap_or(8);
-        let w = (longest as f32 * 8.0 + 28.0).clamp(180.0, 440.0);
-        let h = (lines.len().max(1) as f32 * line_h + 16.0).min(280.0);
-        let r = Rect::new(snap.screen_w * 0.5 - w * 0.5, 56.0, w, h);
-        frame.border_box(r, 400, tokens::PANEL, tokens::HOVER);
-        for (i, line) in lines.iter().take(18).enumerate() {
-            frame.label(
-                Rect::new(r.x + 10.0, r.y + 8.0 + i as f32 * line_h, r.w - 20.0, line_h),
-                402,
-                (*line).to_string(),
-                12.0,
-                if i == 0 { tokens::HOVER } else { tokens::TEXT },
-                Align::Left,
+        paint_hover_tooltip(
+            frame,
+            tip,
+            state.hover_rect,
+            state.pointer,
+            snap.screen_w,
+            snap.screen_h,
+        );
+    }
+}
+
+/// One painted tip row: wrapped text, or「售价」+ coin icons (`|m{copper}` from the host).
+#[derive(Debug)]
+enum TipRow {
+    Text(String, [f32; 4]),
+    SellPrice(u32),
+}
+
+/// Short strip tips stay tight; item compare tips grow up to this before wrapping.
+const TIP_MIN_W: f32 = 96.0;
+const TIP_MAX_W: f32 = 440.0;
+const TIP_MAX_LINES: usize = 40;
+const TIP_SELL_PREFIX: &str = "售价 ";
+const TIP_MONEY_ICON: f32 = 12.0;
+
+fn tip_money_line_w(copper: u32, font: f32) -> f32 {
+    tip_text_width(TIP_SELL_PREFIX, font)
+        + crate::money::measure_width(
+            copper,
+            crate::money::MoneyStyle::Compact,
+            11.0,
+            TIP_MONEY_ICON,
+        )
+}
+
+fn tip_row_width(row: &TipRow, font: f32) -> f32 {
+    match row {
+        TipRow::Text(l, _) => tip_text_width(l, font),
+        TipRow::SellPrice(c) => tip_money_line_w(*c, font),
+    }
+}
+
+/// Content-sized tip plate: measure → clamp wrap width → wrap → shrink to widest row.
+fn layout_tip_rows(tip: &str, font: f32, pad_x: f32) -> Option<(f32, f32, Vec<TipRow>)> {
+    let raw: Vec<&str> = tip.lines().filter(|l| !l.is_empty()).collect();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let mut pending: Vec<TipRow> = Vec::new();
+    for (i, line) in raw.iter().enumerate() {
+        if let Some(copper) = parse_tip_money(line) {
+            pending.push(TipRow::SellPrice(copper));
+            continue;
+        }
+        let (plain, coded) = tip_line_style(line);
+        let color = coded.unwrap_or(if i == 0 {
+            tokens::HOVER
+        } else {
+            tokens::TEXT
+        });
+        pending.push(TipRow::Text(plain, color));
+    }
+
+    let natural = pending
+        .iter()
+        .map(|row| tip_row_width(row, font))
+        .fold(0.0_f32, f32::max);
+    // Derive inner from natural directly — `(natural+pad)-pad` loses ulps in f32 and
+    // would wrap a line that already fits (last CJK glyph orphaned onto a new row).
+    let max_inner = (TIP_MAX_W - pad_x * 2.0).max(32.0);
+    let wrap_inner = natural.clamp(32.0, max_inner);
+
+    let mut rows: Vec<TipRow> = Vec::new();
+    for row in pending {
+        match row {
+            TipRow::SellPrice(c) => {
+                rows.push(TipRow::SellPrice(c));
+            }
+            TipRow::Text(line, color) => {
+                for piece in wrap_tip_line(&line, wrap_inner, font) {
+                    rows.push(TipRow::Text(piece, color));
+                    if rows.len() >= TIP_MAX_LINES {
+                        break;
+                    }
+                }
+            }
+        }
+        if rows.len() >= TIP_MAX_LINES {
+            break;
+        }
+    }
+    // After wrap, shrink so a broken long line does not leave a fat empty plate.
+    // Plate min width is applied on `w` below — do not force inner up past wrap_inner.
+    let used = rows
+        .iter()
+        .map(|row| tip_row_width(row, font))
+        .fold(0.0_f32, f32::max);
+    let inner_w = used.clamp(32.0, wrap_inner);
+    let w = (inner_w + pad_x * 2.0).clamp(TIP_MIN_W, TIP_MAX_W);
+    Some((w, inner_w, rows))
+}
+
+/// Item / spell / buff / strip tips: width follows content within [TIP_MIN_W, TIP_MAX_W],
+/// height grows with wrapped rows. With a UI hit, tip bottom-left meets the hover target's
+/// top-right. With only a pointer (world mouseover), the tip sits near the cursor. Label
+/// rect height equals the font size so the host cannot emit a second wrapped row inside one
+/// slot (size-12 in a 14-tall box overlapped).
+fn paint_hover_tooltip(
+    frame: &mut Frame,
+    tip: &str,
+    hover: Option<Rect>,
+    pointer: Option<(f32, f32)>,
+    screen_w: f32,
+    screen_h: f32,
+) {
+    const FONT: f32 = 12.0;
+    const PAD_X: f32 = 10.0;
+    const PAD_Y: f32 = 10.0;
+    const GAP: f32 = 4.0;
+    /// Keep the plate clear of the hover slot so the gold bottom edge stays readable.
+    const ANCHOR_GAP: f32 = 6.0;
+    // Reserved overlay band (above panels / modal / popups; below drag ghost).
+    const Z_SHADOW: u32 = crate::state::Z_TOOLTIP;
+    const Z_PLATE: u32 = crate::state::Z_TOOLTIP + 1;
+    const Z_TEXT: u32 = crate::state::Z_TOOLTIP + 3;
+    // Panel fill is 0.75 alpha; tips must hide chrome underneath or bag tabs bleed through.
+    const TIP_FILL: [f32; 4] = [0.05, 0.15, 0.15, 0.94];
+
+    let Some((w, inner_w, rows)) = layout_tip_rows(tip, FONT, PAD_X) else {
+        return;
+    };
+    let n = rows.len().max(1);
+    // One host render line per slot: label_h == FONT so lines_allowed stays 1.
+    let h = PAD_Y * 2.0 + n as f32 * FONT + n.saturating_sub(1) as f32 * GAP;
+
+    // UI hit: tip bottom-left ↔ target top-right (with a small gap). World mouseover: near cursor.
+    // Flip / clamp so the plate stays on screen.
+    let (tx, ty) = if let Some(hr) = hover {
+        let mut x = hr.right();
+        let mut y = hr.y - h - ANCHOR_GAP;
+        if x + w > screen_w - 8.0 {
+            x = (hr.x - w).max(8.0);
+        }
+        if y < 8.0 {
+            y = (hr.bottom() + ANCHOR_GAP)
+                .min(screen_h - h - 8.0)
+                .max(8.0);
+        }
+        (x.max(8.0), y)
+    } else if let Some((px, py)) = pointer {
+        let mut x = px + 16.0;
+        let mut y = py + 16.0;
+        if x + w > screen_w - 8.0 {
+            x = (px - w - 8.0).max(8.0);
+        }
+        if y + h > screen_h - 8.0 {
+            y = (py - h - 8.0).max(8.0);
+        }
+        (x.max(8.0), y.max(8.0))
+    } else {
+        (screen_w * 0.5 - w * 0.5, 56.0)
+    };
+
+    let content = Rect::new(tx, ty, w, h).inset(tokens::UF_BORDER);
+    frame.backdrop_shadow(content, Z_SHADOW, tokens::UF_BORDER);
+    frame.backdrop(content, Z_PLATE, TIP_FILL, tokens::HOVER, tokens::UF_BORDER);
+    let step = FONT + GAP;
+    for (i, row) in rows.into_iter().enumerate() {
+        let yr = ty + PAD_Y + i as f32 * step;
+        match row {
+            TipRow::Text(line, color) => {
+                frame.label_outlined(
+                    Rect::new(tx + PAD_X, yr, inner_w, FONT),
+                    Z_TEXT,
+                    line,
+                    FONT,
+                    color,
+                    Align::Left,
+                );
+            }
+            TipRow::SellPrice(copper) => {
+                let prefix_w = tip_text_width(TIP_SELL_PREFIX, FONT);
+                frame.label_outlined(
+                    Rect::new(tx + PAD_X, yr, prefix_w, FONT),
+                    Z_TEXT,
+                    TIP_SELL_PREFIX,
+                    FONT,
+                    tokens::TEXT,
+                    Align::Left,
+                );
+                let mw = tip_money_line_w(copper, FONT) - prefix_w;
+                crate::money::paint(
+                    frame,
+                    Rect::new(tx + PAD_X + prefix_w, yr, mw.max(24.0), FONT),
+                    Z_TEXT,
+                    copper,
+                    crate::money::MoneyStyle::Compact,
+                );
+            }
+        }
+    }
+}
+
+/// Host tip line `|m{copper}` → sell-price row with coin icons.
+fn parse_tip_money(line: &str) -> Option<u32> {
+    let rest = line.strip_prefix("|m")?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+/// Leading `|cQ{n}` (quality) or `|cAARRGGBB` → plain text + optional colour.
+fn tip_line_style(line: &str) -> (String, Option<[f32; 4]>) {
+    let bytes = line.as_bytes();
+    if bytes.len() >= 4 && bytes[0] == b'|' && bytes[1] == b'c' {
+        if bytes[2] == b'Q' && bytes[3].is_ascii_digit() {
+            let q = bytes[3] - b'0';
+            return (line[4..].to_string(), Some(tokens::quality_text(q)));
+        }
+        if bytes.len() >= 10 && bytes[2..10].iter().all(|b| b.is_ascii_hexdigit()) {
+            let hex = &line[2..10];
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                u8::from_str_radix(&hex[2..4], 16),
+                u8::from_str_radix(&hex[4..6], 16),
+                u8::from_str_radix(&hex[6..8], 16),
+            ) {
+                let color = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0];
+                let mut text = line[10..].to_string();
+                if let Some(plain) = text.strip_suffix("|r") {
+                    text = plain.to_string();
+                }
+                return (text, Some(color));
+            }
+        }
+    }
+    (line.to_string(), None)
+}
+
+/// Approximate advance: CJK a bit over em (outline + real glyph), ASCII ≈ 0.55 em.
+/// Bias wide so we wrap / grow the plate before the host clips mid-glyph.
+fn tip_char_width(c: char, size: f32) -> f32 {
+    if c.is_ascii() {
+        size * 0.55
+    } else {
+        size * 1.12
+    }
+}
+
+fn tip_text_width(s: &str, size: f32) -> f32 {
+    s.chars().map(|c| tip_char_width(c, size)).sum()
+}
+
+/// One line that fits `max_w`, with ASCII `...` when the source is longer.
+fn clip_line(s: &str, max_w: f32, size: f32) -> String {
+    if tip_text_width(s, size) <= max_w {
+        return s.to_string();
+    }
+    const ELL: &str = "...";
+    let ell_w = tip_text_width(ELL, size);
+    let mut out = String::new();
+    let mut w = 0.0;
+    for c in s.chars() {
+        let cw = tip_char_width(c, size);
+        if w + cw + ell_w > max_w {
+            break;
+        }
+        out.push(c);
+        w += cw;
+    }
+    if out.is_empty() {
+        ELL.to_string()
+    } else {
+        out.push_str(ELL);
+        out
+    }
+}
+
+fn wrap_tip_line(s: &str, max_w: f32, size: f32) -> Vec<String> {
+    // Epsilon: f32 measure round-trip can sit a hair under the plate inner width.
+    if tip_text_width(s, size) <= max_w + 0.05 {
+        return vec![s.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut cur_w = 0.0;
+    for c in s.chars() {
+        let cw = tip_char_width(c, size);
+        if !cur.is_empty() && cur_w + cw > max_w {
+            out.push(std::mem::take(&mut cur));
+            cur_w = 0.0;
+        }
+        cur.push(c);
+        cur_w += cw;
+    }
+    if !cur.is_empty() || out.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tip_tests {
+    use super::*;
+
+    #[test]
+    fn tip_line_parses_quality_and_hex() {
+        let (plain, color) = tip_line_style("|cQ3精良之剑");
+        assert_eq!(plain, "精良之剑");
+        assert_eq!(color, Some(tokens::quality_text(3)));
+
+        let (plain, color) = tip_line_style("|cff1eff00优秀披风");
+        assert_eq!(plain, "优秀披风");
+        assert_eq!(color, Some([0x1e as f32 / 255.0, 1.0, 0.0, 1.0]));
+
+        let (plain, color) = tip_line_style("|cffb0b0b0银叶草|r");
+        assert_eq!(plain, "银叶草");
+        assert_eq!(
+            color,
+            Some([0xb0 as f32 / 255.0, 0xb0 as f32 / 255.0, 0xb0 as f32 / 255.0, 1.0])
+        );
+
+        let (plain, color) = tip_line_style("拾取后绑定");
+        assert_eq!(plain, "拾取后绑定");
+        assert_eq!(color, None);
+    }
+
+    #[test]
+    fn wrap_splits_cjk_before_overflow() {
+        let s = "在领口处写着“质检通过 艾尔”";
+        let max_w = tip_char_width('中', 12.0) * 10.0;
+        let rows = wrap_tip_line(s, max_w, 12.0);
+        assert!(rows.len() >= 2, "{rows:?}");
+        assert!(rows.iter().all(|r| tip_text_width(r, 12.0) <= max_w + 0.01));
+        assert_eq!(rows.join(""), s);
+    }
+
+    #[test]
+    fn short_line_stays_one_row() {
+        assert_eq!(wrap_tip_line("拾取后绑定", 200.0, 12.0).len(), 1);
+    }
+
+    #[test]
+    fn tip_money_marker_parses() {
+        assert_eq!(parse_tip_money("|m361"), Some(361));
+        assert_eq!(parse_tip_money("|m"), None);
+        assert_eq!(parse_tip_money("售价 3银"), None);
+    }
+
+    #[test]
+    fn long_item_desc_fits_or_wraps_inside_max() {
+        let tip = "|cQ0脏兮兮的东西\n你根本无法看出这个沾满污泥的东西到底是什么\n|m38";
+        let (w, inner_w, rows) = layout_tip_rows(tip, 12.0, 10.0).expect("rows");
+        assert!(w <= TIP_MAX_W + 0.01, "w={w}");
+        assert!(rows.len() >= 3, "{rows:?}");
+        for row in &rows {
+            assert!(
+                tip_row_width(row, 12.0) <= inner_w + 0.01,
+                "row wider than plate: {row:?}"
             );
         }
+    }
+
+    #[test]
+    fn clip_line_adds_ellipsis_when_too_wide() {
+        let s = "将敌人变成绵羊，使其在周围到处闲逛";
+        let max_w = tip_char_width('中', 12.0) * 6.0;
+        let clipped = clip_line(s, max_w, 12.0);
+        assert!(clipped.ends_with("..."), "{clipped}");
+        assert!(tip_text_width(&clipped, 12.0) <= max_w + 0.5);
+    }
+
+    #[test]
+    fn tip_width_clamps_to_min_and_max() {
+        const PAD: f32 = 10.0;
+        let (short_w, _, _) = layout_tip_rows("背包 (B)", 12.0, PAD).unwrap();
+        assert!(
+            (short_w - TIP_MIN_W).abs() < 0.01,
+            "short tip should sit at MIN ({TIP_MIN_W}), got {short_w}"
+        );
+
+        // ~12 CJK → ~144+pad, between MIN and MAX so width tracks content.
+        let mid = "精良之剑 · 双手剑";
+        let mid_natural = tip_text_width(mid, 12.0) + PAD * 2.0;
+        assert!(mid_natural > TIP_MIN_W && mid_natural < TIP_MAX_W, "{mid_natural}");
+        let (mid_w, _, mid_rows) = layout_tip_rows(mid, 12.0, PAD).unwrap();
+        assert_eq!(mid_rows.len(), 1, "medium tip must stay one row: {mid_rows:?}");
+        assert!(
+            (mid_w - mid_natural).abs() < 0.5,
+            "medium tip should track content ({mid_natural}), got {mid_w}"
+        );
+
+        let long = "甲".repeat(80);
+        let (long_w, _, rows) = layout_tip_rows(&long, 12.0, PAD).unwrap();
+        // Wrap then shrink to the widest piece — within one CJK of MAX, not a short strip.
+        assert!(
+            long_w > TIP_MAX_W - tip_char_width('甲', 12.0) - 1.0 && long_w <= TIP_MAX_W + 0.01,
+            "long tip should hug MAX ({TIP_MAX_W}), got {long_w}"
+        );
+        assert!(rows.len() > 1, "long tip must wrap");
     }
 }
 
 fn panel_shell_size(
     frame: &mut Frame,
-    state: &UiState,
+    state: &mut UiState,
     snap: &Snapshot,
+    key: &str,
     title: &str,
     w: f32,
     h: f32,
 ) -> Rect {
-    let r = Rect::new((snap.screen_w - w) * 0.5, (snap.screen_h - h) * 0.28, w, h);
-    frame.border_box(r, Z, tokens::PANEL, tokens::BORDER);
-    frame.fill(
-        Rect::new(r.x + 1.0, r.y + 1.0, r.w - 2.0, 28.0),
-        Z + 1,
-        [0.0, 0.0, 0.0, 0.45],
-    );
-    frame.label(
-        Rect::new(r.x + 12.0, r.y + 6.0, r.w - 48.0, 20.0),
-        Z + 2,
-        title,
-        14.0,
-        tokens::TEXT,
-        Align::Left,
-    );
-    frame.button(
-        id::PANEL_CLOSE,
-        Rect::new(r.right() - 28.0, r.y + 5.0, 22.0, 20.0),
-        Z + 3,
-        "×",
-        state.hover == Some(id::PANEL_CLOSE),
-    );
-    r
+    crate::chrome::paint_shell(frame, state, snap, key, title, w, h, 0.28)
 }
 
-fn paint_bank(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    // One grid: vault ‖ bank-bag contents (same chrome rhythm as the B panel).
     let cols = 8usize;
-    let rows = (snap.bank.len() + cols - 1) / cols;
-    let r = panel_shell_size(
+    let slot = 36.0;
+    let gap = 2.0;
+    let pad = 8.0;
+    let slots = &snap.bank;
+    // Paint only real seats — do not pad the last row out to `cols`.
+    let n = slots.len().min(id::BANK_SLOT_COUNT as usize);
+    let rows = ((n + cols - 1) / cols).max(1);
+    let face_slot: f32 = 24.0;
+    let footer_h = face_slot.max(crate::chrome::FOOTER_H);
+    // Exact grid width (same 8-col rhythm as the B panel); do not tier-bump.
+    let content_w = pad * 2.0 + cols as f32 * (slot + gap);
+    let h = crate::chrome::TITLE_H
+        + 4.0
+        + rows as f32 * (slot + gap)
+        + 4.0
+        + footer_h
+        + 8.0;
+    let r = panel_shell_size(frame, state, snap, "bank", "银行", content_w, h);
+    let z = state.panel_paint_z;
+    let sort = crate::chrome::title_btn_rect(r, 1.0, 44.0);
+    crate::chrome::paint_title_btn(
         frame,
-        state,
-        snap,
-        "银行",
-        8.0 + cols as f32 * 40.0 + 16.0,
-        48.0 + rows as f32 * 40.0 + 16.0,
-    );
-    frame.button(
         id::BANK_SORT,
-        Rect::new(r.right() - 76.0, r.y + 4.0, 44.0, 20.0),
-        Z + 3,
+        sort,
+        z + 3,
         "整理",
         state.hover == Some(id::BANK_SORT),
     );
-    if snap.bank.is_empty() {
+    let y0 = crate::chrome::after_title(r);
+    if slots.is_empty() {
         frame.label(
-            Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 24.0),
-            Z + 4,
+            Rect::new(r.x + pad, y0, r.w - pad * 2.0, 24.0),
+            z + 4,
             "银行没有物品。",
             12.0,
             tokens::TEXT_DIM,
             Align::Left,
         );
-        return;
-    }
-    for (i, slot) in snap.bank.iter().enumerate() {
-        let c = i % cols;
-        let row = i / cols;
-        let sr = Rect::new(
-            r.x + 12.0 + c as f32 * 40.0,
-            r.y + 40.0 + row as f32 * 40.0,
-            36.0,
-            36.0,
-        );
-        let hid = HitId(id::BANK_BASE.0 + i as u32);
-        frame.border_box(
-            sr,
-            Z + 4,
-            tokens::SLOT,
-            if state.hover == Some(hid) {
-                tokens::HOVER
-            } else {
+    } else {
+        for (i, slot_s) in slots.iter().take(n).enumerate() {
+            let c = i % cols;
+            let row = i / cols;
+            let sr = Rect::new(
+                r.x + pad + c as f32 * (slot + gap),
+                y0 + row as f32 * (slot + gap),
+                slot,
+                slot,
+            );
+            let hid = HitId(id::BANK_BASE.0 + i as u32);
+            let qborder = if slot_s.empty {
                 tokens::BORDER
-            },
-        );
-        if let Some(icon) = &slot.icon {
-            frame.quads.push(crate::quad::Quad {
-                rect: sr.inset(2.0),
-                z: Z + 5,
-                color: [1.0, 1.0, 1.0, 1.0],
-                texture: Some(icon.clone()),
-                text: None,
+            } else {
+                tokens::quality_border(slot_s.quality)
+            };
+            frame.border_box_w(
+                sr,
+                z + 4,
+                tokens::SLOT,
+                if state.hover == Some(hid) {
+                    tokens::HOVER
+                } else {
+                    qborder
+                },
+                2.0,
+            );
+            if let Some(icon) = &slot_s.icon {
+                let tint = if slot_s.unusable {
+                    [1.0, 0.1, 0.1, 1.0]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                };
+                frame.quads.push(crate::quad::Quad {
+                    rect: sr.inset(2.0),
+                    z: z + 5,
+                    color: tint,
+                    texture: Some(tokens::icon(icon)),
+                    uv: Some(tokens::ICON_CROP),
+                    text: None,
+                });
+            }
+            if slot_s.count > 1 {
+                // Bottom-right inside the icon, same as backpack slots.
+                frame.label_outlined(
+                    Rect::new(sr.x, sr.bottom() - 12.0, sr.w - 2.0, 12.0),
+                    z + 6,
+                    format!("{}", slot_s.count),
+                    10.0,
+                    tokens::TEXT,
+                    Align::Right,
+                );
+            }
+            frame.hits.push(crate::quad::Hit {
+                id: hid,
+                rect: sr,
+                z: z + 7,
             });
         }
-        if slot.count > 1 {
-            frame.label(
-                sr.inset(2.0),
-                Z + 6,
-                format!("{}", slot.count),
-                10.0,
-                tokens::TEXT,
-                Align::Right,
-            );
-        }
-        frame.hits.push(crate::quad::Hit {
-            id: hid,
-            rect: sr,
-            z: Z + 7,
-        });
     }
+
+    // Footer: bank-bag faces only (no「银行背包」label — same as the B panel).
+    let footer = Rect::new(
+        r.x + pad,
+        r.bottom() - footer_h - 4.0,
+        r.w - pad * 2.0,
+        footer_h,
+    );
+    let face_y = footer.y + (footer.h - face_slot) * 0.5;
+    crate::chrome::paint_bag_face_row(
+        frame,
+        state,
+        &snap.bank_bag_faces,
+        id::BANK_BAG_FACE_BASE,
+        Rect::new(footer.x, face_y, 0.0, 0.0),
+        face_slot,
+        gap,
+        z + 8,
+    );
 }
 
-fn paint_craft(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+fn paint_craft(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const VIS: usize = 12;
-    let title = if snap.craft_title.is_empty() {
+    // Must match paint_craft_row / CRAFT_PREV·NEXT step in input.rs.
+    const ROW_H: f32 = crate::chrome::list_row::H;
+    const LIST_TOP: f32 = 40.0;
+    let base = if snap.craft_title.is_empty() {
         "专业"
     } else {
-        &snap.craft_title
+        snap.craft_title.as_str()
     };
-    let r = panel_shell_size(frame, state, snap, title, 420.0, 520.0);
-    let total = snap.craft.len();
-    let off = state.list_offset.min(total.saturating_sub(VIS));
-    if total == 0 {
+    // GetTradeSkillLine / GetCraftDisplaySkillLine: name then (rank/max).
+    let title = if snap.craft_max > 0 || snap.craft_rank > 0 {
+        format!("{base}（{}/{}）", snap.craft_rank, snap.craft_max)
+    } else {
+        base.to_string()
+    };
+    // Height from page size — fixed 520 left the 12th row past the shell.
+    let h = LIST_TOP + VIS as f32 * ROW_H + 12.0;
+    let r = panel_shell_size(frame, state, snap, "craft", &title, crate::chrome::width::L, h);
+    // ☐材料齐备 left of ‹ › (title strip).
+    paint_craft_have_mats(frame, state, r);
+    // Own hit ids — must not share LIST_PREV/NEXT with an open spellbook.
+    crate::chrome::paint_title_pager_ids(frame, state, r, state.panel_paint_z + 3, id::CRAFT_PREV, id::CRAFT_NEXT);
+
+    let view = crate::input::craft_view_indices(&snap.craft, state.craft_have_mats);
+    let total = view.len();
+    let max_off = total.saturating_sub(VIS);
+    let off = state.craft_offset.min(max_off);
+    if state.craft_offset != off {
+        state.craft_offset = off;
+    }
+    if snap.craft.is_empty() {
         frame.label(
             Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 40.0),
-            Z + 4,
+            state.panel_paint_z + 4,
             "打开专业技能后配方会出现在这里。",
             12.0,
             tokens::TEXT_DIM,
@@ -203,213 +662,625 @@ fn paint_craft(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         );
         return;
     }
-    list_pager(frame, state, r);
-    for (j, row) in snap.craft.iter().skip(off).take(VIS).enumerate() {
-        paint_craft_row(frame, state, r, j, row);
-    }
-}
-
-fn paint_craft_row(frame: &mut Frame, state: &UiState, panel: Rect, j: usize, row: &CraftRow) {
-    let row_h = 44.0;
-    let yr = panel.y + 40.0 + j as f32 * row_h;
-    let rr = Rect::new(panel.x + 12.0, yr, panel.w - 24.0, row_h - 4.0);
-    let hid = HitId(id::CRAFT_BASE.0 + j as u32);
-    let all_hid = HitId(id::CRAFT_ALL_BASE.0 + j as u32);
-    let dim = if row.available { 1.0 } else { 0.45 };
-    frame.border_box(rr, Z + 4, tokens::SLOT, tokens::BORDER);
-    if let Some(icon) = &row.icon {
-        frame.quads.push(crate::quad::Quad {
-            rect: Rect::new(rr.x + 2.0, rr.y + 2.0, 20.0, 20.0),
-            z: Z + 5,
-            color: [1.0, 1.0, 1.0, dim],
-            texture: Some(icon.clone()),
-            text: None,
-        });
-    }
-    frame.label(
-        Rect::new(rr.x + 28.0, rr.y + 2.0, rr.w - 200.0, 16.0),
-        Z + 5,
-        row.name.clone(),
-        12.0,
-        if row.available {
-            tokens::TEXT
-        } else {
-            tokens::TEXT_DIM
-        },
-        Align::Left,
-    );
-    if !row.reagents.is_empty() {
+    if total == 0 {
         frame.label(
-            Rect::new(rr.x + 28.0, rr.y + 18.0, rr.w - 200.0, 14.0),
-            Z + 5,
-            row.reagents.clone(),
-            10.0,
+            Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 40.0),
+            state.panel_paint_z + 4,
+            "没有材料齐备的配方。",
+            12.0,
             tokens::TEXT_DIM,
             Align::Left,
         );
-    }
-    let btn1 = Rect::new(rr.right() - 156.0, rr.y + 10.0, 72.0, 22.0);
-    let btn_all = Rect::new(rr.right() - 78.0, rr.y + 10.0, 72.0, 22.0);
-    frame.button(hid, btn1, Z + 6, "制造×1", state.hover == Some(hid));
-    frame.button(all_hid, btn_all, Z + 6, "全部制造", state.hover == Some(all_hid));
-}
-
-fn paint_character(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
-    let r = panel_shell_size(frame, state, snap, "角色", 520.0, 420.0);
-    frame.button(
-        id::CHAR_TAB_CHAR,
-        Rect::new(r.x + 12.0, r.y + 32.0, 72.0, 24.0),
-        Z + 4,
-        "角色",
-        state.char_tab == 0 || state.hover == Some(id::CHAR_TAB_CHAR),
-    );
-    frame.button(
-        id::CHAR_TAB_SKILLS,
-        Rect::new(r.x + 88.0, r.y + 32.0, 72.0, 24.0),
-        Z + 4,
-        "技能",
-        state.char_tab == 1 || state.hover == Some(id::CHAR_TAB_SKILLS),
-    );
-    if state.char_tab == 1 {
-        paint_character_skills(frame, state, snap, r);
         return;
     }
+    for (j, &idx) in view.iter().skip(off).take(VIS).enumerate() {
+        let row = &snap.craft[idx];
+        if row.is_header {
+            paint_craft_header(frame, state, r, j, row, ROW_H, LIST_TOP);
+        } else {
+            paint_craft_row(frame, state, r, j, row, ROW_H, LIST_TOP);
+        }
+    }
+}
+
+/// Title-bar「材料齐备」checkbox, seated left of the craft pager.
+fn paint_craft_have_mats(frame: &mut Frame, state: &UiState, panel: Rect) {
+    const W: f32 = 96.0;
+    const GAP: f32 = 4.0;
+    let pager = crate::chrome::title_btn_rect(panel, 1.0, crate::chrome::pager_width());
+    let rect = Rect::new(pager.x - GAP - W, pager.y, W, pager.h);
+    let hid = id::CRAFT_HAVE_MATS;
+    let on = state.craft_have_mats;
+    let hover = state.hover == Some(hid);
+    let box_r = Rect::new(rect.x + 2.0, rect.y + (rect.h - 14.0) * 0.5, 14.0, 14.0);
+    let rim = if on || hover {
+        tokens::STAT_BUFF
+    } else {
+        tokens::BORDER
+    };
+    frame.border_box(box_r, state.panel_paint_z + 5, tokens::BAR_WELL, rim);
+    if on {
+        // Compact tick for the 14px well (options `paint_checkmark` is sized for 18px).
+        let z = state.panel_paint_z + 7;
+        let color = tokens::STAT_BUFF;
+        let x0 = box_r.x + 2.5;
+        let y0 = box_r.y + box_r.h * 0.52;
+        for i in 0..3 {
+            let t = i as f32;
+            frame.fill(Rect::new(x0 + t * 1.6, y0 + t * 1.2, 2.2, 2.0), z, color);
+        }
+        let x1 = x0 + 4.5;
+        let y1 = y0 + 3.5;
+        for i in 0..4 {
+            let t = i as f32;
+            frame.fill(Rect::new(x1 + t * 1.5, y1 - t * 1.7, 2.2, 2.0), z, color);
+        }
+    }
     frame.label(
-        Rect::new(r.x + 16.0, r.y + 36.0, 280.0, 20.0),
-        Z + 4,
-        format!("{}  等级 {}", snap.player.name, snap.player.level),
-        14.0,
+        Rect::new(box_r.right() + 6.0, rect.y, rect.right() - box_r.right() - 6.0, rect.h),
+        state.panel_paint_z + 5,
+        "材料齐备",
+        12.0,
         tokens::TEXT,
         Align::Left,
     );
+    frame.hits.push(crate::quad::Hit {
+        id: hid,
+        rect,
+        z: state.panel_paint_z + 8,
+    });
+}
+
+fn paint_craft_header(
+    frame: &mut Frame,
+    state: &UiState,
+    panel: Rect,
+    j: usize,
+    row: &CraftRow,
+    row_h: f32,
+    list_top: f32,
+) {
+    let yr = panel.y + list_top + j as f32 * row_h;
+    let rr = Rect::new(panel.x + 12.0, yr, panel.w - 24.0, row_h - 4.0);
     frame.label(
-        Rect::new(r.x + 16.0, r.y + 56.0, 280.0, 16.0),
-        Z + 4,
-        format!(
-            "生命 {:.0}/{:.0} · 资源 {:.0}/{:.0} · {}g{}s{}c",
-            snap.player.health,
-            snap.player.health_max,
-            snap.player.power,
-            snap.player.power_max,
-            snap.gold / 10000,
-            (snap.gold / 100) % 100,
-            snap.gold % 100
-        ),
-        11.0,
-        tokens::TEXT_DIM,
+        Rect::new(rr.x + 4.0, rr.y + (rr.h - 16.0) * 0.5, rr.w - 8.0, 16.0),
+        state.panel_paint_z + 4,
+        row.name.clone(),
+        12.0,
+        tokens::craft_difficulty(row.difficulty),
+        Align::Left,
+    );
+}
+
+fn paint_craft_row(
+    frame: &mut Frame,
+    state: &UiState,
+    panel: Rect,
+    j: usize,
+    row: &CraftRow,
+    row_h: f32,
+    list_top: f32,
+) {
+    let yr = panel.y + list_top + j as f32 * row_h;
+    let rr = Rect::new(panel.x + 12.0, yr, panel.w - 24.0, row_h - 4.0);
+    let hid = HitId(id::CRAFT_BASE.0 + j as u32);
+    let all_hid = HitId(id::CRAFT_ALL_BASE.0 + j as u32);
+    let qty_down = HitId(id::CRAFT_QTY_DOWN_BASE.0 + j as u32);
+    let qty_up = HitId(id::CRAFT_QTY_UP_BASE.0 + j as u32);
+    let row_hid = HitId(id::CRAFT_ROW_BASE.0 + j as u32);
+    let dim = if row.available { 1.0 } else { 0.55 };
+    // ‹ n › · 制造 · 全部 — reserve before clipping name/reagents.
+    const STEP_W: f32 = 22.0;
+    const QTY_W: f32 = 28.0;
+    const CRAFT_W: f32 = 48.0;
+    const ALL_W: f32 = 48.0;
+    const GAP: f32 = 3.0;
+    const BTN_H: f32 = 22.0;
+    // Same face size as merchant / trainer / loot (`chrome::list_row`).
+    const ICON: f32 = crate::chrome::list_row::ICON;
+    const ICON_PAD: f32 = crate::chrome::list_row::ICON_PAD;
+    const TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
+    let btn_y = rr.y + (rr.h - BTN_H) * 0.5;
+    let x_all = rr.right() - ALL_W - 2.0;
+    let x_craft = x_all - GAP - CRAFT_W;
+    let x_up = x_craft - GAP - STEP_W;
+    let x_qty = x_up - GAP - QTY_W;
+    let x_down = x_qty - GAP - STEP_W;
+    let icon_r = Rect::new(
+        rr.x + ICON_PAD,
+        rr.y + (rr.h - ICON) * 0.5,
+        ICON,
+        ICON,
+    );
+    let text_x = icon_r.right() + TEXT_GAP;
+    let text_w = (x_down - text_x - 6.0).max(40.0);
+    let row_hov = state.hover == Some(row_hid);
+    let border = if row_hov {
+        tokens::HOVER
+    } else {
+        tokens::BORDER
+    };
+
+    frame.border_box(rr, state.panel_paint_z + 4, tokens::SLOT, border);
+    // Body hit under the buttons: host enriches product tip from `product_entry`.
+    frame.hits.push(crate::quad::Hit {
+        id: row_hid,
+        rect: Rect::new(rr.x, rr.y, (x_down - rr.x - GAP).max(24.0), rr.h),
+        z: state.panel_paint_z + 5,
+    });
+    const NAME_H: f32 = 16.0;
+    const REAG_H: f32 = 14.0;
+    // Icon + (title · reagents) each centered in the row — not top-pinned.
+    if let Some(icon) = &row.icon {
+        frame.quads.push(crate::quad::Quad {
+            rect: icon_r,
+            z: state.panel_paint_z + 5,
+            color: [1.0, 1.0, 1.0, dim],
+            texture: Some(icon.clone()),
+            uv: Some(tokens::ICON_CROP),
+            text: None,
+        });
+    }
+    // Stock colours the name by skill-up band even when mats are short.
+    let mut name_color = tokens::craft_difficulty(row.difficulty);
+    if !row.available {
+        name_color[3] *= 0.55;
+    }
+    let name_label = if row.num_available > 0 {
+        format!("{}（{}）", row.name, row.num_available)
+    } else {
+        row.name.clone()
+    };
+    let has_reag = !row.reagents.is_empty();
+    let text_block_h = if has_reag { NAME_H + REAG_H } else { NAME_H };
+    let text_y0 = rr.y + (rr.h - text_block_h) * 0.5;
+    frame.label(
+        Rect::new(text_x, text_y0, text_w, NAME_H),
+        state.panel_paint_z + 5,
+        clip_line(&name_label, text_w, 12.0),
+        12.0,
+        name_color,
+        Align::Left,
+    );
+    if has_reag {
+        let reag_color = if row.available {
+            tokens::TEXT_DIM
+        } else {
+            tokens::COMBAT_BORDER
+        };
+        frame.label(
+            Rect::new(text_x, text_y0 + NAME_H, text_w, REAG_H),
+            state.panel_paint_z + 5,
+            clip_line(&row.reagents, text_w, 10.0),
+            10.0,
+            reag_color,
+            Align::Left,
+        );
+    }
+    let qty = state.craft_qty(row.spell_id, row.num_available);
+    frame.button(
+        qty_down,
+        Rect::new(x_down, btn_y, STEP_W, BTN_H),
+        state.panel_paint_z + 6,
+        "‹",
+        state.hover == Some(qty_down),
+    );
+    frame.label(
+        Rect::new(x_qty, btn_y, QTY_W, BTN_H),
+        state.panel_paint_z + 6,
+        format!("{qty}"),
+        12.0,
+        tokens::TEXT,
+        Align::Center,
+    );
+    frame.button(
+        qty_up,
+        Rect::new(x_up, btn_y, STEP_W, BTN_H),
+        state.panel_paint_z + 6,
+        "›",
+        state.hover == Some(qty_up),
+    );
+    frame.button(
+        hid,
+        Rect::new(x_craft, btn_y, CRAFT_W, BTN_H),
+        state.panel_paint_z + 6,
+        "制造",
+        state.hover == Some(hid),
+    );
+    frame.button(
+        all_hid,
+        Rect::new(x_all, btn_y, ALL_W, BTN_H),
+        state.panel_paint_z + 6,
+        "全部",
+        state.hover == Some(all_hid),
+    );
+}
+
+/// Character panel outer size (host seats the 3D booth from the same layout).
+/// Content group ≈ 452px with the wider stats column; [`chrome::width::L`] still fits.
+pub const CHARACTER_PANEL_W: f32 = crate::chrome::width::L;
+/// Title + paperdoll (8×36 slots + gaps) + weapon row + pad.
+pub const CHARACTER_PANEL_H: f32 = 460.0;
+
+/// Vanilla paperdoll columns (wire 0..18): sides + weapons under the model.
+const CHAR_LEFT: [usize; 8] = [0, 1, 2, 14, 4, 3, 18, 8]; // head…wrist
+const CHAR_RIGHT: [usize; 8] = [9, 5, 6, 7, 10, 11, 12, 13]; // hands…trinket
+const CHAR_BOTTOM: [usize; 3] = [15, 16, 17]; // main / off / ranged
+
+/// Empty-slot silhouettes from `PaperDollItemFrame.dbc` (`UI-PaperDoll-Slot-*`).
+fn equip_slot_bg(si: usize) -> &'static str {
+    match si {
+        0 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Head",
+        1 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Neck",
+        2 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Shoulder",
+        3 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Shirt",
+        4 | 14 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Chest", // back reuses chest art
+        5 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Waist",
+        6 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Legs",
+        7 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Feet",
+        8 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Wrists",
+        9 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Hands",
+        10 | 11 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Finger",
+        12 | 13 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Trinket",
+        15 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-MainHand",
+        16 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-SecondaryHand",
+        17 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Ranged",
+        18 => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Tabard",
+        _ => "Interface\\PaperDoll\\UI-PaperDoll-Slot-Chest",
+    }
+}
+
+/// Paperdoll well in screen space when the character panel is open.
+pub fn character_model_rect(state: &UiState, snap: &Snapshot) -> Option<Rect> {
+    paperdoll_model_rect(state, snap, "character", true)
+}
+
+/// Paperdoll well when the observe panel is open (no stats column).
+pub fn inspect_model_rect(state: &UiState, snap: &Snapshot) -> Option<Rect> {
+    if !state.inspect_open {
+        return None;
+    }
+    paperdoll_model_rect(state, snap, "inspect", false)
+}
+
+fn paperdoll_model_rect(
+    state: &UiState,
+    snap: &Snapshot,
+    key: &str,
+    with_stats: bool,
+) -> Option<Rect> {
+    if key == "character" && !state.character_open {
+        return None;
+    }
+    let (x, y, w, h) = crate::chrome::centered_seat(
+        snap,
+        CHARACTER_PANEL_W,
+        CHARACTER_PANEL_H,
+        0.28,
+    );
+    let r = crate::chrome::panel_rect(state, snap, key, x, y, w, h);
+    Some(paperdoll_well_in(r, with_stats))
+}
+
+/// Stats column width: label + `base+bonus` + final value.
+const CHAR_STATS_W: f32 = 148.0;
+
+fn paperdoll_well_in(panel: Rect, with_stats: bool) -> Rect {
+    let slot_sz = 36.0;
+    let gap = 4.0;
+    let well_w = 200.0;
+    // Eight side rows (vanilla); weapons sit under the well.
+    let rows = 8.0;
+    let well_h = rows * slot_sz + (rows - 1.0) * gap;
+    let well_y = panel.y + 56.0;
+    // left slots | well | right slots [| stats] — centred as a group inside the panel.
+    let stats_extra = if with_stats {
+        12.0 + CHAR_STATS_W
+    } else {
+        0.0
+    };
+    let group_w = slot_sz + 10.0 + well_w + 10.0 + slot_sz + stats_extra;
+    let group_x = panel.x + (panel.w - group_w) * 0.5;
+    let well_x = group_x + slot_sz + 10.0;
+    Rect::new(well_x, well_y, well_w, well_h)
+}
+
+fn paint_character(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    paint_paperdoll(
+        frame,
+        state,
+        snap,
+        PaperdollOpts {
+            key: "character",
+            title: "角色",
+            name_line: format!("{}  等级 {}", snap.player.name, snap.player.level),
+            name_color: tokens::class_color(snap.player.class_id),
+            equipment: &snap.equipment,
+            with_stats: true,
+            equip_hit_base: id::EQUIP_BASE,
+            model_hit: id::CHAR_MODEL,
+        },
+    );
+}
+
+struct PaperdollOpts<'a> {
+    key: &'a str,
+    title: &'a str,
+    name_line: String,
+    name_color: [f32; 4],
+    equipment: &'a [crate::snapshot::EquipSlotSnap],
+    with_stats: bool,
+    equip_hit_base: HitId,
+    model_hit: HitId,
+}
+
+/// Shared C / observe paperdoll: left | model | right [| stats]; weapons under the well.
+fn paint_paperdoll(
+    frame: &mut Frame,
+    state: &mut UiState,
+    snap: &Snapshot,
+    opts: PaperdollOpts<'_>,
+) {
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        opts.key,
+        opts.title,
+        CHARACTER_PANEL_W,
+        CHARACTER_PANEL_H,
+    );
+    frame.label_outlined(
+        Rect::new(r.x + 16.0, r.y + 32.0, r.w - 32.0, 20.0),
+        state.panel_paint_z + 4,
+        opts.name_line,
+        14.0,
+        opts.name_color,
         Align::Left,
     );
 
-    // Left / right column paperdoll (classic layout simplified).
-    let left = [0usize, 1, 2, 4, 5, 6, 7, 8, 9];
-    let right = [14usize, 3, 18, 15, 16, 17, 10, 11, 12, 13];
-    let slot_sz = 30.0;
-    for (col, indices) in [(0.0_f32, &left[..]), (1.0, &right[..])] {
+    let slot_sz = 36.0;
+    let gap = 4.0;
+    let well = paperdoll_well_in(r, opts.with_stats);
+    if opts.key == "character" {
+        state.char_model_rect = Some(well);
+    } else {
+        state.inspect_model_rect = Some(well);
+    }
+    // Edge ring only — host composites the PlayerModel booth into the open well.
+    paint_well_ring(frame, well, state.panel_paint_z + 3);
+    // Drag-rotate hit covers the open well (slots sit outside it).
+    frame.hits.push(crate::quad::Hit {
+        id: opts.model_hit,
+        rect: well,
+        z: state.panel_paint_z + 4,
+    });
+
+    let left_x = well.x - slot_sz - 10.0;
+    let right_x = well.right() + 10.0;
+    for (x, indices) in [(left_x, &CHAR_LEFT[..]), (right_x, &CHAR_RIGHT[..])] {
         for (row, &si) in indices.iter().enumerate() {
-            let Some(eq) = snap.equipment.get(si) else {
+            let Some(eq) = opts.equipment.get(si) else {
                 continue;
             };
-            let x = r.x + 16.0 + col * 200.0;
-            let y = r.y + 84.0 + row as f32 * (slot_sz + 4.0);
+            let y = well.y + row as f32 * (slot_sz + gap);
             let sr = Rect::new(x, y, slot_sz, slot_sz);
-            let hid = HitId(id::EQUIP_BASE.0 + si as u32);
-            let hov = state.hover == Some(hid);
-            frame.border_box(
-                sr,
-                Z + 4,
-                tokens::SLOT,
-                if hov { tokens::HOVER } else { tokens::BORDER },
-            );
-            if let Some(icon) = &eq.icon {
-                frame.quads.push(crate::quad::Quad {
-                    rect: sr.inset(2.0),
-                    z: Z + 5,
-                    color: [1.0, 1.0, 1.0, 1.0],
-                    texture: Some(icon.clone()),
-                    text: None,
-                });
-            } else {
-                frame.label(sr, Z + 5, eq.label, 9.0, tokens::TEXT_DIM, Align::Center);
-            }
-            if eq.empty {
-                frame.label(
-                    Rect::new(x + slot_sz + 4.0, y + slot_sz * 0.5 - 6.0, 150.0, 14.0),
-                    Z + 5,
-                    eq.label.to_string(),
-                    9.0,
-                    tokens::TEXT_DIM,
-                    Align::Left,
-                );
-            }
-            if !eq.empty {
-                frame.label(
-                    Rect::new(x + slot_sz + 4.0, y, 150.0, slot_sz),
-                    Z + 5,
-                    eq.name.clone(),
-                    11.0,
-                    quality_color(eq.quality),
-                    Align::Left,
-                );
-            }
-            frame.hits.push(crate::quad::Hit {
-                id: hid,
-                rect: sr,
-                z: Z + 8,
-            });
+            paint_equip_slot(frame, state, eq, sr, si, opts.equip_hit_base);
         }
     }
 
+    // Main / off / ranged centred under the model well.
+    let bottom_y = well.bottom() + 8.0;
+    let bottom_w = 3.0 * slot_sz + 2.0 * gap;
+    let bottom_x = well.x + (well.w - bottom_w) * 0.5;
+    for (col, &si) in CHAR_BOTTOM.iter().enumerate() {
+        let Some(eq) = opts.equipment.get(si) else {
+            continue;
+        };
+        let sr = Rect::new(
+            bottom_x + col as f32 * (slot_sz + gap),
+            bottom_y,
+            slot_sz,
+            slot_sz,
+        );
+        paint_equip_slot(frame, state, eq, sr, si, opts.equip_hit_base);
+    }
+
+    if !opts.with_stats {
+        return;
+    }
+
     let st = &snap.char_stats;
-    let stats = [
-        ("力量", st.strength),
-        ("敏捷", st.agility),
-        ("耐力", st.stamina),
-        ("智力", st.intellect),
-        ("精神", st.spirit),
-        ("护甲", st.armor),
+    let stats: [(&str, &crate::snapshot::StatParts); 6] = [
+        ("力量", &st.strength),
+        ("敏捷", &st.agility),
+        ("耐力", &st.stamina),
+        ("智力", &st.intellect),
+        ("精神", &st.spirit),
+        ("护甲", &st.armor),
     ];
-    let sx = r.x + 360.0;
-    frame.label(
-        Rect::new(sx, r.y + 84.0, 140.0, 18.0),
-        Z + 4,
-        "属性",
-        13.0,
-        tokens::TEXT,
-        Align::Left,
-    );
-    for (i, (name, val)) in stats.iter().enumerate() {
-        frame.label(
-            Rect::new(sx, r.y + 108.0 + i as f32 * 22.0, 140.0, 20.0),
-            Z + 4,
-            format!("{name}  {val}"),
-            13.0,
-            tokens::TEXT,
+    let stats_x = right_x + slot_sz + 12.0;
+    for (i, (name, parts)) in stats.iter().enumerate() {
+        let yr = well.y + i as f32 * 22.0;
+        let row = Rect::new(stats_x, yr, CHAR_STATS_W, 20.0);
+        paint_stat_row(frame, state, row, i, name, parts);
+    }
+
+    // Live combat rates under the primary column (same numbers the Agility hover lists).
+    let rates: &[(&str, String)] = &[
+        ("暴击", format!("{:.1}%", st.melee_crit)),
+        ("远程暴击", format!("{:.1}%", st.ranged_crit)),
+        ("闪躲", format!("{:.1}%", st.dodge)),
+        ("招架", format!("{:.1}%", st.parry)),
+        ("格挡", format!("{:.1}%", st.block)),
+    ];
+    let rates_y0 = well.y + 6.0 * 22.0 + 8.0;
+    for (i, (name, val)) in rates.iter().enumerate() {
+        let yr = rates_y0 + i as f32 * 18.0;
+        if yr + 16.0 > well.bottom() + 4.0 {
+            break;
+        }
+        frame.label_outlined(
+            Rect::new(stats_x, yr, CHAR_STATS_W - 44.0, 16.0),
+            state.panel_paint_z + 4,
+            (*name).to_string(),
+            11.0,
+            tokens::TEXT_DIM,
             Align::Left,
+        );
+        frame.label_outlined(
+            Rect::new(stats_x + CHAR_STATS_W - 44.0, yr, 44.0, 16.0),
+            state.panel_paint_z + 4,
+            val.clone(),
+            11.0,
+            tokens::TEXT,
+            Align::Right,
         );
     }
 }
 
-fn paint_character_skills(frame: &mut Frame, state: &UiState, snap: &Snapshot, r: Rect) {
+/// One paperdoll stat row: `名  初值+加成` left, final right (green/red when buffed).
+fn paint_stat_row(
+    frame: &mut Frame,
+    state: &UiState,
+    row: Rect,
+    index: usize,
+    name: &str,
+    parts: &crate::snapshot::StatParts,
+) {
+    let hid = HitId(id::CHAR_STAT_BASE.0 + index as u32);
+    let hov = state.hover == Some(hid);
+    if hov {
+        frame.fill(row, state.panel_paint_z + 3, [1.0, 0.82, 0.0, 0.12]);
+    }
+    frame.hits.push(crate::quad::Hit {
+        id: hid,
+        rect: row,
+        z: state.panel_paint_z + 8,
+    });
+
+    let mid = if parts.has_bonus() {
+        format_stat_bonus(parts)
+    } else {
+        String::new()
+    };
+    let left = if mid.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}  {mid}")
+    };
+    frame.label_outlined(
+        Rect::new(row.x, row.y, row.w - 40.0, row.h),
+        state.panel_paint_z + 4,
+        left,
+        12.0,
+        tokens::TEXT,
+        Align::Left,
+    );
+
+    let color = if parts.neg < 0 {
+        tokens::STAT_DEBUFF
+    } else if parts.pos > 0 {
+        tokens::STAT_BUFF
+    } else {
+        tokens::TEXT
+    };
+    frame.label_outlined(
+        Rect::new(row.right() - 44.0, row.y, 44.0, row.h),
+        state.panel_paint_z + 4,
+        parts.value.to_string(),
+        12.0,
+        color,
+        Align::Right,
+    );
+}
+
+/// Stock-style `base+pos` / `base+posneg` fragment for the middle column.
+fn format_stat_bonus(parts: &crate::snapshot::StatParts) -> String {
+    let mut s = parts.base.to_string();
+    if parts.pos > 0 {
+        s.push_str(&format!("+{}", parts.pos));
+    }
+    if parts.neg < 0 {
+        s.push_str(&format!("{}", parts.neg));
+    }
+    s
+}
+
+fn paint_well_ring(frame: &mut Frame, well: Rect, z: u32) {
+    const W: f32 = 1.0;
+    let c = tokens::BORDER;
+    frame.fill(Rect::new(well.x, well.y, well.w, W), z, c);
+    frame.fill(Rect::new(well.x, well.bottom() - W, well.w, W), z, c);
+    frame.fill(Rect::new(well.x, well.y, W, well.h), z, c);
+    frame.fill(Rect::new(well.right() - W, well.y, W, well.h), z, c);
+}
+
+fn paint_equip_slot(
+    frame: &mut Frame,
+    state: &UiState,
+    eq: &crate::snapshot::EquipSlotSnap,
+    sr: Rect,
+    si: usize,
+    hit_base: HitId,
+) {
+    let hid = HitId(hit_base.0 + si as u32);
+    let hov = state.hover == Some(hid);
+    let qborder = if eq.empty {
+        tokens::BORDER
+    } else {
+        tokens::quality_border(eq.quality)
+    };
+    frame.border_box(
+        sr,
+        state.panel_paint_z + 4,
+        tokens::SLOT,
+        if hov { tokens::HOVER } else { qborder },
+    );
+    // Item icon when worn; otherwise the stock PaperDoll slot silhouette (no Chinese label).
+    let (tex, crop) = if let Some(icon) = &eq.icon {
+        (icon.clone(), Some(tokens::ICON_CROP))
+    } else {
+        (equip_slot_bg(si).to_string(), None)
+    };
+    frame.quads.push(crate::quad::Quad {
+        rect: sr.inset(2.0),
+        z: state.panel_paint_z + 5,
+        color: [1.0, 1.0, 1.0, 1.0],
+        texture: Some(tex),
+        uv: crop,
+        text: None,
+    });
+    frame.hits.push(crate::quad::Hit {
+        id: hid,
+        rect: sr,
+        z: state.panel_paint_z + 8,
+    });
+}
+
+fn paint_skills(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const ROW_H: f32 = 22.0;
-    const VIS: usize = 14;
-    frame.button(
+    const VIS: usize = 16;
+    const NAME_W: f32 = 120.0;
+    const VAL_W: f32 = 56.0;
+    const ROW_GAP: f32 = 8.0;
+    let r = panel_shell_size(frame, state, snap, "skills", "技能", crate::chrome::width::L, 460.0);
+    // No tabs — pager lives in the title strip, left of close.
+    crate::chrome::paint_title_pager_ids(
+        frame,
+        state,
+        r,
+        state.panel_paint_z + 3,
         id::SKILLS_PREV,
-        Rect::new(r.right() - 84.0, r.y + 58.0, 26.0, 20.0),
-        Z + 4,
-        "‹",
-        state.hover == Some(id::SKILLS_PREV),
-    );
-    frame.button(
         id::SKILLS_NEXT,
-        Rect::new(r.right() - 56.0, r.y + 58.0, 26.0, 20.0),
-        Z + 4,
-        "›",
-        state.hover == Some(id::SKILLS_NEXT),
     );
+    let cx = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+    let list_y0 = crate::chrome::after_title(r);
     if snap.skills.is_empty() {
         frame.label(
-            Rect::new(r.x + 16.0, r.y + 88.0, r.w - 32.0, 24.0),
-            Z + 4,
+            Rect::new(cx, list_y0, cw, 24.0),
+            state.panel_paint_z + 4,
             "（暂无技能数据）".to_string(),
             13.0,
             tokens::TEXT_DIM,
@@ -419,55 +1290,75 @@ fn paint_character_skills(frame: &mut Frame, state: &UiState, snap: &Snapshot, r
     }
     let max_off = snap.skills.len().saturating_sub(VIS);
     let off = state.skills_offset.min(max_off);
-    let mut y = r.y + 84.0;
+    let mut y = list_y0;
     let mut last_cat = String::new();
-    for sk in snap.skills.iter().skip(off).take(VIS) {
+    let mut shown = 0usize;
+    for sk in snap.skills.iter().skip(off) {
+        if shown >= VIS {
+            break;
+        }
         if sk.category != last_cat {
             last_cat = sk.category.clone();
             frame.label(
-                Rect::new(r.x + 16.0, y, r.w - 32.0, 18.0),
-                Z + 4,
+                Rect::new(cx, y, cw, 18.0),
+                state.panel_paint_z + 4,
                 last_cat.clone(),
                 12.0,
                 tokens::HOVER,
                 Align::Left,
             );
             y += ROW_H;
+            shown += 1;
+            if shown >= VIS {
+                break;
+            }
         }
-        let bar_w = r.w - 200.0;
         let frac = if sk.max > 0 {
             sk.value as f32 / sk.max as f32
         } else {
             0.0
         };
+        let bar_x = cx + NAME_W + ROW_GAP;
+        let val_x = cx + cw - VAL_W;
+        let bar_w = (val_x - ROW_GAP - bar_x).max(40.0);
         frame.label(
-            Rect::new(r.x + 20.0, y, 120.0, 18.0),
-            Z + 4,
+            Rect::new(cx, y, NAME_W, 18.0),
+            state.panel_paint_z + 4,
             sk.name.clone(),
             11.0,
             tokens::TEXT,
             Align::Left,
         );
-        let br = Rect::new(r.x + 140.0, y + 4.0, bar_w, 10.0);
-        frame.bar(br, Z + 4, frac.clamp(0.0, 1.0), tokens::XP);
+        let br = Rect::new(bar_x, y + 4.0, bar_w, 10.0);
+        frame.bar(br, state.panel_paint_z + 4, frac.clamp(0.0, 1.0), tokens::XP);
         frame.label(
-            Rect::new(br.right() + 8.0, y, 60.0, 18.0),
-            Z + 4,
+            Rect::new(val_x, y, VAL_W, 18.0),
+            state.panel_paint_z + 4,
             format!("{}/{}", sk.value, sk.max),
             11.0,
             tokens::TEXT_DIM,
-            Align::Left,
+            Align::Right,
         );
         y += ROW_H;
+        shown += 1;
     }
 }
 
-fn paint_inspect(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+fn paint_inspect(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    // Same paperdoll as C (slots + 3D well); no stats column, slots are tip-only.
     let Some(ins) = snap.inspect.as_ref() else {
-        let r = panel_shell_size(frame, state, snap, "观察", 400.0, 200.0);
+        let r = panel_shell_size(
+            frame,
+            state,
+            snap,
+            "inspect",
+            "观察",
+            CHARACTER_PANEL_W,
+            CHARACTER_PANEL_H,
+        );
         frame.label(
             Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 24.0),
-            Z + 4,
+            state.panel_paint_z + 4,
             "（暂无目标装备）".to_string(),
             13.0,
             tokens::TEXT_DIM,
@@ -475,110 +1366,108 @@ fn paint_inspect(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         );
         return;
     };
-    let r = panel_shell_size(frame, state, snap, "观察", 480.0, 420.0);
-    frame.label(
-        Rect::new(r.x + 16.0, r.y + 36.0, r.w - 32.0, 20.0),
-        Z + 4,
-        format!("{}  等级 {}  {}", ins.name, ins.level, ins.class_name),
-        14.0,
-        tokens::TEXT,
-        Align::Left,
+    let class_bit = if ins.class_name.is_empty() {
+        String::new()
+    } else {
+        format!("  {}", ins.class_name)
+    };
+    paint_paperdoll(
+        frame,
+        state,
+        snap,
+        PaperdollOpts {
+            key: "inspect",
+            title: "观察",
+            name_line: format!("{}  等级 {}{}", ins.name, ins.level, class_bit),
+            name_color: tokens::class_color(ins.class_id),
+            equipment: &ins.equipment,
+            with_stats: false,
+            equip_hit_base: id::INSPECT_EQUIP_BASE,
+            model_hit: id::INSPECT_MODEL,
+        },
     );
-    let left = [0usize, 1, 2, 4, 5, 6, 7, 8, 9];
-    let right = [14usize, 3, 18, 15, 16, 17, 10, 11, 12, 13];
-    let slot_sz = 30.0;
-    for (col, indices) in [(0.0_f32, &left[..]), (1.0, &right[..])] {
-        for (row, &si) in indices.iter().enumerate() {
-            let Some(eq) = ins.equipment.get(si) else {
-                continue;
-            };
-            let x = r.x + 16.0 + col * 200.0;
-            let y = r.y + 64.0 + row as f32 * (slot_sz + 4.0);
-            let sr = Rect::new(x, y, slot_sz, slot_sz);
-            frame.border_box(sr, Z + 4, tokens::SLOT, tokens::BORDER);
-            if let Some(icon) = &eq.icon {
-                frame.quads.push(crate::quad::Quad {
-                    rect: sr.inset(2.0),
-                    z: Z + 5,
-                    color: [1.0, 1.0, 1.0, 1.0],
-                    texture: Some(icon.clone()),
-                    text: None,
-                });
-            } else if eq.empty {
-                frame.label(sr, Z + 5, eq.label, 9.0, tokens::TEXT_DIM, Align::Center);
-            }
-            if !eq.empty {
-                frame.label(
-                    Rect::new(x + slot_sz + 4.0, y, 170.0, slot_sz),
-                    Z + 5,
-                    eq.name.clone(),
-                    11.0,
-                    quality_color(eq.quality),
-                    Align::Left,
-                );
-            }
-        }
-    }
 }
 
-fn quality_color(q: u8) -> [f32; 4] {
-    match q {
-        0 => [0.62, 0.62, 0.62, 1.0],
-        1 => tokens::TEXT,
-        2 => [0.12, 1.0, 0.0, 1.0],
-        3 => [0.0, 0.44, 0.87, 1.0],
-        4 => [0.64, 0.21, 0.93, 1.0],
-        5 => [1.0, 0.5, 0.0, 1.0],
-        _ => tokens::TEXT,
-    }
-}
-
-fn paint_talents(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
-    let r = panel_shell_size(frame, state, snap, "天赋", 520.0, 420.0);
-    frame.label(
-        Rect::new(r.x + 12.0, r.y + 6.0, 200.0, 20.0),
-        Z + 2,
-        format!("未用点数 {}", snap.talent_points),
-        12.0,
-        tokens::HOVER,
-        Align::Left,
-    );
+fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    // Classic trees are 4 columns × ≤7 tiers; prefer a tall shell, pixel-scroll when clipped.
+    const CELL: f32 = 48.0;
+    const GAP: f32 = 14.0;
+    const COLS: u32 = 4;
+    const TAB_H: f32 = 36.0;
+    const TAB_ICON: f32 = crate::chrome::list_row::ICON;
+    const TAB_ICON_PAD: f32 = 4.0;
+    const TAB_TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
+    // Title + tabs above the canvas, plus bottom PAD (no tool row).
+    const CHROME_H: f32 = 84.0;
+    const CANVAS_PAD: f32 = 24.0;
+    let pitch = CELL + GAP;
+    let grid_w = COLS as f32 * CELL + (COLS - 1) as f32 * GAP;
+    let panel_w = crate::chrome::width::fit(grid_w + 56.0);
+    let max_tier = snap
+        .talent_nodes
+        .iter()
+        .map(|n| n.tier)
+        .max()
+        .unwrap_or(7)
+        .max(1);
+    let want_h = CHROME_H + CANVAS_PAD + max_tier as f32 * pitch;
+    let panel_h = want_h.min((snap.screen_h * 0.88).max(360.0)).max(360.0);
+    // Unused points in the title (same rhythm as craft「专业（rank/max）」).
+    let title = format!("天赋（{}）", snap.talent_points);
+    let r = panel_shell_size(frame, state, snap, "talents", &title, panel_w, panel_h);
+    let cx = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+    let tabs_y = crate::chrome::after_title(r);
 
     if snap.talent_tabs.is_empty() {
         frame.label(
-            Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 24.0),
-            Z + 4,
+            Rect::new(cx, tabs_y + 8.0, cw, 24.0),
+            state.panel_paint_z + 4,
             "（暂无天赋数据）".to_string(),
             13.0,
             tokens::TEXT_DIM,
-            Align::Left,
+            Align::Center,
         );
         return;
     }
 
     let tab = state.talent_tab.min(snap.talent_tabs.len().saturating_sub(1));
-    let tab_w = ((r.w - 24.0) / snap.talent_tabs.len().max(1) as f32).min(140.0);
+    let n_tabs = snap.talent_tabs.len().max(1);
+    let tab_gap = 6.0;
+    let tab_w = ((cw - tab_gap * (n_tabs - 1) as f32) / n_tabs as f32)
+        .min(120.0)
+        .max(88.0);
+    let tabs_w = n_tabs as f32 * tab_w + (n_tabs - 1) as f32 * tab_gap;
+    let tabs_x = cx + ((cw - tabs_w) * 0.5).max(0.0);
     for (i, t) in snap.talent_tabs.iter().enumerate() {
         let hid = HitId(id::TALENT_TAB_BASE.0 + i as u32);
-        let tr = Rect::new(r.x + 12.0 + i as f32 * (tab_w + 4.0), r.y + 36.0, tab_w, 28.0);
+        let tr = Rect::new(tabs_x + i as f32 * (tab_w + tab_gap), tabs_y, tab_w, TAB_H);
         let border = if i == tab || state.hover == Some(hid) {
             tokens::HOVER
         } else {
             tokens::BORDER
         };
-        frame.border_box(tr, Z + 4, tokens::SLOT, border);
+        frame.border_box(tr, state.panel_paint_z + 4, tokens::SLOT, border);
+        let icon_r = Rect::new(
+            tr.x + TAB_ICON_PAD,
+            tr.y + (tr.h - TAB_ICON) * 0.5,
+            TAB_ICON,
+            TAB_ICON,
+        );
         if let Some(icon) = &t.icon {
             frame.quads.push(crate::quad::Quad {
-                rect: Rect::new(tr.x + 4.0, tr.y + 4.0, 20.0, 20.0),
-                z: Z + 5,
+                rect: icon_r,
+                z: state.panel_paint_z + 5,
                 color: [1.0, 1.0, 1.0, 1.0],
                 texture: Some(tokens::icon(icon)),
+                uv: Some(tokens::ICON_CROP),
                 text: None,
             });
         }
+        let text_x = icon_r.right() + TAB_TEXT_GAP;
         frame.label(
-            Rect::new(tr.x + 28.0, tr.y, tr.w - 32.0, tr.h),
-            Z + 5,
+            Rect::new(text_x, tr.y, (tr.right() - text_x - 4.0).max(24.0), tr.h),
+            state.panel_paint_z + 5,
             format!("{} ({})", t.name, t.spent),
             11.0,
             tokens::TEXT,
@@ -587,28 +1476,108 @@ fn paint_talents(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         frame.hits.push(crate::quad::Hit {
             id: hid,
             rect: tr,
-            z: Z + 6,
+            z: state.panel_paint_z + 6,
         });
     }
 
-    // Nodes for selected tab only (host filters talent_nodes to that tab).
-    let cell = 48.0;
-    let gap = 6.0;
-    let grid_x = r.x + 24.0;
-    let grid_y = r.y + 78.0;
-    for (i, n) in snap.talent_nodes.iter().enumerate() {
-        let x = grid_x + (n.column.saturating_sub(1) as f32) * (cell + gap);
-        let y = grid_y + (n.tier.saturating_sub(1) as f32) * (cell + gap);
-        if n.rank > 0 && n.tier > 1 {
-            let cx = x + cell * 0.5;
-            let y_top = grid_y + (n.tier.saturating_sub(2) as f32) * (cell + gap) + cell;
+    let canvas_y = tabs_y + TAB_H + 4.0;
+    let canvas = Rect::new(
+        cx,
+        canvas_y,
+        cw,
+        (r.bottom() - crate::chrome::PAD - canvas_y).max(40.0),
+    );
+    frame.border_box(canvas, state.panel_paint_z + 6, tokens::SLOT, tokens::BORDER);
+    // Own the wheel even over empty canvas / dim nodes.
+    frame.hits.push(crate::quad::Hit {
+        id: id::TALENT_CANVAS,
+        rect: canvas,
+        z: state.panel_paint_z + 7,
+    });
+
+    let max_col = snap
+        .talent_nodes
+        .iter()
+        .map(|n| n.column)
+        .max()
+        .unwrap_or(COLS)
+        .max(1);
+    let used_w = max_col as f32 * CELL + (max_col.saturating_sub(1) as f32) * GAP;
+    let grid_x = canvas.x + ((canvas.w - used_w) * 0.5).max(10.0);
+    let grid_top = canvas.y + 12.0;
+
+    let content_h = CANVAS_PAD + max_tier as f32 * pitch;
+    let max_scroll = (content_h - canvas.h).max(0.0);
+    let scroll = state.talent_scroll.clamp(0.0, max_scroll);
+    state.talent_scroll = scroll;
+
+    let overlaps = |nr: Rect| -> bool {
+        nr.right() > canvas.x
+            && nr.x < canvas.right()
+            && nr.bottom() > canvas.y
+            && nr.y < canvas.bottom()
+    };
+
+    let node_xy = |tier: u32, column: u32| -> (f32, f32) {
+        let x = grid_x + (column.saturating_sub(1) as f32) * pitch;
+        let y = grid_top + (tier.saturating_sub(1) as f32) * pitch - scroll;
+        (x, y)
+    };
+
+    for n in &snap.talent_nodes {
+        let (x, y) = node_xy(n.tier, n.column);
+        let nr = Rect::new(x, y, CELL, CELL);
+        if !overlaps(nr) {
+            continue;
+        }
+        for &(pt, pc) in &n.prereqs {
+            let (px, py) = node_xy(pt, pc);
+            let pr = Rect::new(px, py, CELL, CELL);
+            if !overlaps(nr) && !overlaps(pr) {
+                continue;
+            }
+            let x0 = px + CELL * 0.5;
+            let y0 = py + CELL;
+            let x1 = x + CELL * 0.5;
+            let y1 = y;
+            let branch = if n.rank > 0 || n.learnable {
+                [0.85, 0.75, 0.2, 0.85]
+            } else {
+                [0.4, 0.4, 0.4, 0.45]
+            };
+            // L-bend: down from prereq, then horizontal, then into node.
+            let mid_y = (y0 + y1) * 0.5;
             frame.fill(
-                Rect::new(cx - 1.0, y_top, 2.0, (y - y_top).max(0.0)),
-                Z + 7,
-                [0.45, 0.45, 0.45, 0.35],
+                Rect::new(x0 - 1.0, y0, 2.0, (mid_y - y0).max(0.0)),
+                state.panel_paint_z + 8,
+                branch,
+            );
+            let left = x0.min(x1);
+            let right = x0.max(x1);
+            frame.fill(
+                Rect::new(left, mid_y - 1.0, (right - left).max(2.0), 2.0),
+                state.panel_paint_z + 8,
+                branch,
+            );
+            frame.fill(
+                Rect::new(x1 - 1.0, mid_y, 2.0, (y1 - mid_y).max(0.0)),
+                state.panel_paint_z + 8,
+                branch,
+            );
+            frame.fill(
+                Rect::new(x1 - 4.0, y1 - 2.0, 8.0, 3.0),
+                state.panel_paint_z + 8,
+                branch,
             );
         }
-        let nr = Rect::new(x, y, cell, cell);
+    }
+
+    for (i, n) in snap.talent_nodes.iter().enumerate() {
+        let (x, y) = node_xy(n.tier, n.column);
+        let nr = Rect::new(x, y, CELL, CELL);
+        if !overlaps(nr) {
+            continue;
+        }
         let hid = HitId(id::TALENT_NODE_BASE.0 + i as u32);
         let border = if n.learnable || state.hover == Some(hid) {
             tokens::HOVER
@@ -617,209 +1586,578 @@ fn paint_talents(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         } else {
             tokens::BORDER
         };
-        frame.border_box_w(nr, Z + 8, tokens::SLOT, border, 2.0);
+        frame.border_box_w(nr, state.panel_paint_z + 9, tokens::SLOT, border, 2.0);
         if let Some(icon) = &n.icon {
             let dim = if n.rank > 0 || n.learnable { 1.0 } else { 0.45 };
             frame.quads.push(crate::quad::Quad {
                 rect: nr.inset(2.0),
-                z: Z + 9,
+                z: state.panel_paint_z + 10,
                 color: [1.0, 1.0, 1.0, dim],
                 texture: Some(tokens::icon(icon)),
+                uv: Some(tokens::ICON_CROP),
                 text: None,
             });
         }
         frame.label(
             Rect::new(nr.x, nr.bottom() - 12.0, nr.w - 2.0, 11.0),
-            Z + 10,
+            state.panel_paint_z + 11,
             format!("{}/{}", n.rank, n.max_rank),
             10.0,
             tokens::TEXT,
             Align::Right,
         );
-        if n.learnable || n.rank > 0 {
-            frame.hits.push(crate::quad::Hit {
-                id: hid,
-                rect: nr,
-                z: Z + 11,
-            });
-        }
-        if state.hover == Some(hid) {
-            let tip = if n.detail.is_empty() {
-                format!("{} {}/{}", n.name, n.rank, n.max_rank)
-            } else {
-                format!("{} {}/{} — {}", n.name, n.rank, n.max_rank, n.detail)
-            };
-            frame.label(
-                Rect::new(r.x + 16.0, r.bottom() - 28.0, r.w - 32.0, 18.0),
-                Z + 12,
-                tip,
-                11.0,
-                tokens::HOVER,
-                Align::Left,
-            );
-        }
+        // Every node is hoverable (locked ones still show the tip); learn is gated in the host.
+        frame.hits.push(crate::quad::Hit {
+            id: hid,
+            rect: nr,
+            z: state.panel_paint_z + 12,
+        });
+    }
+
+    let hovering = matches!(
+        state.hover,
+        Some(id::TALENT_CANVAS) | Some(id::TALENT_SCROLL_UP) | Some(id::TALENT_SCROLL_DOWN)
+    ) || state.hover.is_some_and(|h| {
+        (id::TALENT_NODE_BASE.0..id::TALENT_NODE_BASE.0 + 64).contains(&h.0)
+    });
+    if hovering && max_scroll > 0.5 {
+        let aw = 14.0;
+        let ah = 14.0;
+        let ax = canvas.right() - aw - 2.0;
+        let up = Rect::new(ax, canvas.y + 2.0, aw, ah);
+        let down = Rect::new(ax, canvas.bottom() - ah - 2.0, aw, ah);
+        frame.button_enabled(
+            id::TALENT_SCROLL_UP,
+            up,
+            state.panel_paint_z + 14,
+            "▲",
+            state.hover == Some(id::TALENT_SCROLL_UP),
+            scroll > 0.5,
+        );
+        frame.button_enabled(
+            id::TALENT_SCROLL_DOWN,
+            down,
+            state.panel_paint_z + 14,
+            "▼",
+            state.hover == Some(id::TALENT_SCROLL_DOWN),
+            scroll < max_scroll - 0.5,
+        );
     }
 }
 
-fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
-    const VIS: usize = 10;
-    let r = panel_shell_size(frame, state, snap, "地图", 720.0, 520.0);
-    frame.label(
-        Rect::new(r.x + 12.0, r.y + 32.0, r.w - 240.0, 18.0),
-        Z + 4,
-        format!(
-            "{} · {:.0},{:.0} · map {}",
-            if snap.zone.is_empty() {
-                "未知区域"
-            } else {
-                &snap.zone
-            },
-            snap.pos_x,
-            snap.pos_y,
-            snap.map_id
-        ),
-        11.0,
-        tokens::TEXT_DIM,
-        Align::Left,
-    );
-    frame.button(
-        phit::MAP_HERE,
-        Rect::new(r.right() - 228.0, r.y + 30.0, 100.0, 22.0),
-        Z + 4,
-        "传当前位置",
-        state.hover == Some(phit::MAP_HERE),
-    );
-    frame.button(
-        phit::MAP_ZOOM_OUT,
-        Rect::new(r.right() - 120.0, r.y + 30.0, 108.0, 22.0),
-        Z + 4,
-        "大陆总览",
-        state.hover == Some(phit::MAP_ZOOM_OUT),
-    );
+/// Stock `WorldMapDetailFrame`: 4×3 of 256² tiles (1024×768) cropped to 1002×668.
+const MAP_DETAIL_W: f32 = 1002.0;
+const MAP_DETAIL_H: f32 = 668.0;
+const MAP_TILE: f32 = 256.0;
+const MAP_DETAIL_ASPECT: f32 = MAP_DETAIL_W / MAP_DETAIL_H;
 
-    let mut x = r.x + 12.0;
-    for (i, name) in snap.map_continents.iter().enumerate().take(6) {
+fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    // Tall enough that a 1002:668 letterbox still has room after chrome + tabs + footer.
+    let r = panel_shell_size(frame, state, snap, "map", "地图", crate::chrome::width::MAP, 600.0);
+
+    // Tabs row (content-aligned): 艾泽拉斯 + continents. Zoom-to-world lives here only.
+    let tab_y = crate::chrome::after_title(r);
+    let tab_h = crate::chrome::TOOL_H;
+    let mut x = crate::chrome::content_x(r);
+    let world_hid = HitId(phit::MAP_CONT_BASE.0);
+    frame.button(
+        world_hid,
+        Rect::new(x, tab_y, 88.0, tab_h),
+        state.panel_paint_z + 4,
+        "艾泽拉斯",
+        state.map_world || state.hover == Some(world_hid),
+    );
+    x += 92.0;
+    for (i, name) in snap.map_continents.iter().enumerate().take(5) {
         let w = 88.0;
-        let hid = HitId(phit::MAP_CONT_BASE.0 + i as u32);
+        let hid = HitId(phit::MAP_CONT_BASE.0 + 1 + i as u32);
         frame.button(
             hid,
-            Rect::new(x, r.y + 58.0, w, 22.0),
-            Z + 4,
+            Rect::new(x, tab_y, w, tab_h),
+            state.panel_paint_z + 4,
             name,
-            state.map_continent == i || state.hover == Some(hid),
+            (!state.map_world && state.map_continent == i) || state.hover == Some(hid),
         );
         x += w + 4.0;
     }
 
-    let list_w = 168.0;
-    let canvas = Rect::new(r.x + 12.0, r.y + 88.0, r.w - list_w - 28.0, r.h - 108.0);
-    let list_x = canvas.right() + 8.0;
+    let footer = crate::chrome::footer_band(r, crate::chrome::FOOTER_H);
+    let avail = crate::chrome::body_band(r, tab_y + tab_h + 6.0, crate::chrome::FOOTER_H, 4.0);
+    let canvas = map_fit_detail(avail);
     state.map_canvas_rect = Some(canvas);
 
-    // 4×3 world-map tiles (classic WorldMapFrame).
-    let (file, _rect) = map_art(state, snap);
-    frame.border_box(canvas, Z + 3, tokens::SLOT, tokens::BORDER);
-    if file.is_empty() {
+    frame.border_box(canvas, state.panel_paint_z + 3, tokens::SLOT, tokens::BORDER);
+    if state.map_world {
+        paint_map_world_sheet(frame, state, snap, canvas);
+    } else {
+        let (file, _rect) = map_art(state, snap);
+        if file.is_empty() {
+            frame.label(
+                canvas.inset(12.0),
+                state.panel_paint_z + 4,
+                "地图目录尚未就绪（进世界后加载）。",
+                12.0,
+                tokens::TEXT_DIM,
+                Align::Left,
+            );
+        } else {
+            paint_map_tiles(frame, canvas, &file, state.panel_paint_z);
+            // Zone fog: dark base tiles + bright WorldMapOverlay pieces for explored bits.
+            if let Some(i) = state.map_zone {
+                if let Some(z) = snap.map_zones.get(i) {
+                    paint_map_overlays(frame, z, &snap.map_explored, canvas, state.panel_paint_z);
+                    paint_map_landmarks(frame, z, canvas, state.panel_paint_z);
+                }
+            }
+            paint_map_hover_fusion(frame, state, snap, canvas);
+            if let Some((u, v)) = player_map_uv(state, snap) {
+                paint_map_pip(frame, canvas, u, v, state.panel_paint_z);
+            }
+        }
+    }
+    // Hit even without art so zoom / menu still respond.
+    frame.hits.push(crate::quad::Hit {
+        id: phit::MAP_CANVAS,
+        rect: canvas,
+        z: state.panel_paint_z + 9,
+    });
+
+    // Footer: zone + world pos + map UV / mouse — one content-aligned status line.
+    let zone = if snap.zone.is_empty() {
+        "未知区域"
+    } else {
+        snap.zone.as_str()
+    };
+    let here = player_map_uv(state, snap)
+        .map(|(u, v)| format!("当前位置 {:.1},{:.1}", u * 100.0, v * 100.0))
+        .unwrap_or_else(|| "当前位置 —".into());
+    let mouse = state
+        .map_hover_uv
+        .map(|(u, v)| format!("鼠标 {:.1},{:.1}", u * 100.0, v * 100.0))
+        .unwrap_or_else(|| "鼠标 —".into());
+    frame.label(
+        footer,
+        state.panel_paint_z + 10,
+        format!(
+            "{zone} · {:.0},{:.0} · map {} · {here} · {mouse}",
+            snap.pos_x, snap.pos_y, snap.map_id
+        ),
+        10.0,
+        tokens::TEXT_DIM,
+        Align::Left,
+    );
+
+    if let Some(menu) = state.map_menu.clone() {
+        paint_map_menu(frame, state, &menu);
+    }
+}
+
+/// Letterbox `avail` to stock WorldMapDetailFrame aspect (1002×668).
+/// Prefer width-fill (vertical letterbox) so left/right stay on the content column;
+/// when height-bound, left-align instead of centering so tabs/footer still share an edge.
+fn map_fit_detail(avail: Rect) -> Rect {
+    if avail.w <= 0.0 || avail.h <= 0.0 {
+        return avail;
+    }
+    if avail.w / avail.h > MAP_DETAIL_ASPECT {
+        let w = avail.h * MAP_DETAIL_ASPECT;
+        Rect::new(avail.x, avail.y, w, avail.h)
+    } else {
+        let h = avail.w / MAP_DETAIL_ASPECT;
+        Rect::new(avail.x, avail.y + (avail.h - h) * 0.5, avail.w, h)
+    }
+}
+
+/// Stock tile law: 256² cells in a 1024×768 grid, cropped to the 1002×668 detail frame
+/// (`WorldMapFrame.xml` DetailTile1..12). Edge tiles get UV trimmed to the crop.
+fn paint_map_tiles(frame: &mut Frame, canvas: Rect, file: &str, z: u32) {
+    for i in 0..12u32 {
+        let col = (i % 4) as f32;
+        let row = (i / 4) as f32;
+        let x0 = col * MAP_TILE;
+        let y0 = row * MAP_TILE;
+        if x0 >= MAP_DETAIL_W || y0 >= MAP_DETAIL_H {
+            continue;
+        }
+        let x1 = (x0 + MAP_TILE).min(MAP_DETAIL_W);
+        let y1 = (y0 + MAP_TILE).min(MAP_DETAIL_H);
+        let vw = x1 - x0;
+        let vh = y1 - y0;
+        let tr = Rect::new(
+            canvas.x + x0 / MAP_DETAIL_W * canvas.w,
+            canvas.y + y0 / MAP_DETAIL_H * canvas.h,
+            vw / MAP_DETAIL_W * canvas.w,
+            vh / MAP_DETAIL_H * canvas.h,
+        );
+        let u1 = vw / MAP_TILE;
+        let v1 = vh / MAP_TILE;
+        let uv = if (u1 - 1.0).abs() < 1e-4 && (v1 - 1.0).abs() < 1e-4 {
+            None
+        } else {
+            // [left, right, top, bottom] — stock SetTexCoord(0, u1, 0, v1).
+            Some([0.0, u1, 0.0, v1])
+        };
+        let path = format!("Interface\\WorldMap\\{file}\\{file}{}", i + 1);
+        frame.quads.push(crate::quad::Quad {
+            rect: tr,
+            z: z + 4,
+            color: [1.0, 1.0, 1.0, 1.0],
+            texture: Some(path),
+            uv,
+            text: None,
+        });
+    }
+}
+
+fn map_explored_bit(explored: &[u32], bit: u32) -> bool {
+    explored
+        .get((bit / 32) as usize)
+        .is_some_and(|w| w & (1 << (bit % 32)) != 0)
+}
+
+/// Stock `WorldMapFrame.lua` overlay walk: 256² pieces over the detail frame for each revealed
+/// `WorldMapOverlay` (fog of war — base tiles stay the dark parchment).
+fn paint_map_overlays(
+    frame: &mut Frame,
+    zone: &crate::snapshot::MapZoneSnap,
+    explored: &[u32],
+    canvas: Rect,
+    z: u32,
+) {
+    for o in &zone.overlays {
+        if o.explore_bits.is_empty()
+            || !o
+                .explore_bits
+                .iter()
+                .any(|&b| map_explored_bit(explored, b))
+        {
+            continue;
+        }
+        let num_wide = o.width.div_ceil(256).max(1);
+        let num_tall = o.height.div_ceil(256).max(1);
+        for j in 0..num_tall {
+            let (pixel_h, file_h) = if j + 1 < num_tall {
+                (256u32, 256u32)
+            } else {
+                let mut pixel_h = o.height % 256;
+                if pixel_h == 0 {
+                    pixel_h = 256;
+                }
+                let mut file_h = 16u32;
+                while file_h < pixel_h {
+                    file_h *= 2;
+                }
+                (pixel_h, file_h)
+            };
+            for k in 0..num_wide {
+                let (pixel_w, file_w) = if k + 1 < num_wide {
+                    (256u32, 256u32)
+                } else {
+                    let mut pixel_w = o.width % 256;
+                    if pixel_w == 0 {
+                        pixel_w = 256;
+                    }
+                    let mut file_w = 16u32;
+                    while file_w < pixel_w {
+                        file_w *= 2;
+                    }
+                    (pixel_w, file_w)
+                };
+                let ox = o.offset_x + 256 * k;
+                let oy = o.offset_y + 256 * j;
+                let tr = Rect::new(
+                    canvas.x + ox as f32 / MAP_DETAIL_W * canvas.w,
+                    canvas.y + oy as f32 / MAP_DETAIL_H * canvas.h,
+                    pixel_w as f32 / MAP_DETAIL_W * canvas.w,
+                    pixel_h as f32 / MAP_DETAIL_H * canvas.h,
+                );
+                if tr.w < 0.5 || tr.h < 0.5 {
+                    continue;
+                }
+                let piece = j * num_wide + k + 1;
+                let path = format!("{}{piece}", o.texture);
+                let u1 = pixel_w as f32 / file_w as f32;
+                let v1 = pixel_h as f32 / file_h as f32;
+                let uv = if (u1 - 1.0).abs() < 1e-4 && (v1 - 1.0).abs() < 1e-4 {
+                    None
+                } else {
+                    Some([0.0, u1, 0.0, v1])
+                };
+                frame.quads.push(crate::quad::Quad {
+                    rect: tr,
+                    z: z + 5,
+                    color: [1.0, 1.0, 1.0, 1.0],
+                    texture: Some(path),
+                    uv,
+                    text: None,
+                });
+            }
+        }
+    }
+}
+
+/// World level: stock uses `Interface\WorldMap\World\World1..12` (GetMapInfo nil → "World").
+fn paint_map_world_sheet(frame: &mut Frame, state: &UiState, snap: &Snapshot, canvas: Rect) {
+    if snap.map_world_sheets.is_empty() {
         frame.label(
             canvas.inset(12.0),
-            Z + 4,
+            state.panel_paint_z + 4,
             "地图目录尚未就绪（进世界后加载）。",
             12.0,
             tokens::TEXT_DIM,
             Align::Left,
         );
-    } else {
-        let cols = 4.0_f32;
-        let rows = 3.0_f32;
-        let tw = canvas.w / cols;
-        let th = canvas.h / rows;
-        for i in 0..12u32 {
-            let col = (i % 4) as f32;
-            let row = (i / 4) as f32;
-            let tr = Rect::new(canvas.x + col * tw, canvas.y + row * th, tw, th);
-            let path = format!("Interface\\WorldMap\\{file}\\{file}{}", i + 1);
+        return;
+    }
+    paint_map_tiles(frame, canvas, "World", state.panel_paint_z);
+    paint_map_hover_fusion(frame, state, snap, canvas);
+    if let Some((u, v)) = player_world_sheet_uv(snap) {
+        paint_map_pip(frame, canvas, u, v, state.panel_paint_z);
+    }
+}
+
+/// Zone-level AreaPOI: stock `POIIcons` cell only; name is the top AreaLabel on hover.
+fn paint_map_landmarks(
+    frame: &mut Frame,
+    zone: &crate::snapshot::MapZoneSnap,
+    canvas: Rect,
+    z: u32,
+) {
+    const POI: &str = "Interface\\Minimap\\POIIcons";
+    let icon_s = (canvas.w.min(canvas.h) * 0.028).clamp(12.0, 18.0);
+    for lm in &zone.landmarks {
+        if !(0.0..=1.0).contains(&lm.u) || !(0.0..=1.0).contains(&lm.v) {
+            continue;
+        }
+        let cx = canvas.x + lm.u * canvas.w;
+        let cy = canvas.y + lm.v * canvas.h;
+        let cell = lm.icon.min(63);
+        let col = (cell % 8) as f32;
+        let row = (cell / 8) as f32;
+        let uv = [
+            col / 8.0,
+            (col + 1.0) / 8.0,
+            row / 8.0,
+            (row + 1.0) / 8.0,
+        ];
+        frame.quads.push(crate::quad::Quad {
+            rect: Rect::new(cx - icon_s * 0.5, cy - icon_s * 0.5, icon_s, icon_s),
+            z: z + 7,
+            color: [1.0, 1.0, 1.0, 1.0],
+            texture: Some(POI.into()),
+            uv: Some(uv),
+            text: None,
+        });
+    }
+}
+
+fn paint_map_pip(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
+    let cx = canvas.x + u * canvas.w;
+    let cy = canvas.y + v * canvas.h;
+    let s = 5.0;
+    frame.fill(
+        Rect::new(cx - s * 0.5, cy - s, s, s * 2.0),
+        z + 8,
+        [0.15, 0.9, 0.25, 1.0],
+    );
+    frame.fill(
+        Rect::new(cx - s, cy - s * 0.5, s * 2.0, s),
+        z + 8,
+        [0.15, 0.9, 0.25, 1.0],
+    );
+    frame.border_box(
+        Rect::new(cx - 2.0, cy - 2.0, 4.0, 4.0),
+        z + 9,
+        [1.0, 1.0, 1.0, 1.0],
+        tokens::BORDER,
+    );
+}
+
+/// Stock place UX: ADD `*Highlight` over the hovered region + cream AreaLabel (no stamped names).
+fn paint_map_hover_fusion(frame: &mut Frame, state: &UiState, snap: &Snapshot, canvas: Rect) {
+    let Some(hov) = map_hover_fusion(state, snap) else {
+        return;
+    };
+    if let Some(hl) = &hov.highlight {
+        let tr = Rect::new(
+            canvas.x + hl.scroll.0 * canvas.w,
+            canvas.y + hl.scroll.1 * canvas.h,
+            hl.size.0 * canvas.w,
+            hl.size.1 * canvas.h,
+        );
+        if tr.w > 1.0 && tr.h > 1.0 {
+            let path = format!("Interface\\WorldMap\\{}\\{}Highlight", hl.file, hl.file);
             frame.quads.push(crate::quad::Quad {
                 rect: tr,
-                z: Z + 4,
+                z: state.panel_paint_z + 6,
                 color: [1.0, 1.0, 1.0, 1.0],
                 texture: Some(path),
+                // Stock SetTexCoord(0, texPctX, 0, texPctY).
+                uv: Some([0.0, hl.tex_pct.0, 0.0, hl.tex_pct.1]),
                 text: None,
             });
         }
-        // Player pip when on this map.
-        if let Some((u, v)) = player_map_uv(state, snap) {
-            let pr = Rect::new(
-                canvas.x + u * canvas.w - 4.0,
-                canvas.y + v * canvas.h - 4.0,
-                8.0,
-                8.0,
-            );
-            frame.border_box(pr, Z + 8, [0.2, 0.85, 0.3, 1.0], tokens::BORDER);
-        }
-        frame.hits.push(crate::quad::Hit {
-            id: phit::MAP_CANVAS,
-            rect: canvas,
-            z: Z + 9,
-        });
-        let tip = if state.map_zone.is_some() {
-            "点地图传送（GM）· 「大陆总览」返回"
-        } else {
-            "点右侧区域缩放 · 缩放后再点地图精确传送（GM）"
-        };
-        frame.label(
-            Rect::new(canvas.x + 6.0, canvas.bottom() - 18.0, canvas.w - 12.0, 16.0),
-            Z + 10,
-            tip,
-            10.0,
-            tokens::TEXT_DIM,
-            Align::Left,
-        );
     }
-
-    let total = snap.map_zones.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
-    frame.label(
-        Rect::new(list_x, r.y + 88.0, list_w, 16.0),
-        Z + 4,
-        format!("区域 {total}"),
-        11.0,
-        tokens::TEXT_DIM,
-        Align::Left,
+    // WorldMapTextFont: cream + thick outline, seated near the top of the detail frame.
+    const AREA_LABEL: [f32; 4] = [1.0, 0.9294, 0.7607, 1.0];
+    frame.label_outlined(
+        Rect::new(canvas.x + 8.0, canvas.y + 10.0, canvas.w - 16.0, 28.0),
+        state.panel_paint_z + 11,
+        hov.name,
+        22.0,
+        AREA_LABEL,
+        Align::Center,
     );
-    for (j, z) in snap.map_zones.iter().skip(off).take(VIS).enumerate() {
-        let i = off + j;
-        let hid = HitId(phit::MAP_ZONE_BASE.0 + j as u32);
-        let yr = r.y + 108.0 + j as f32 * 26.0;
-        let row = Rect::new(list_x, yr, list_w, 24.0);
-        let sel = state.map_zone == Some(i);
+}
+
+struct MapHoverFusion {
+    name: String,
+    highlight: Option<MapHighlightSeat>,
+}
+
+struct MapHighlightSeat {
+    file: String,
+    /// Fractions of the detail frame (scroll = TOPLEFT, size = width/height).
+    scroll: (f32, f32),
+    size: (f32, f32),
+    tex_pct: (f32, f32),
+}
+
+fn map_hover_fusion(state: &UiState, snap: &Snapshot) -> Option<MapHoverFusion> {
+    let (u, v) = state.map_hover_uv?;
+    if state.map_world {
+        let i = continent_index_at_world_uv(snap, u, v)?;
+        let sheet = snap.map_world_sheets.get(i)?;
+        let (u0, v0, u1, v1) = sheet.world_rect;
+        return Some(MapHoverFusion {
+            name: sheet.name.clone(),
+            highlight: Some(MapHighlightSeat {
+                file: sheet.map_file.clone(),
+                scroll: (u0.min(u1), v0.min(v1)),
+                size: ((u1 - u0).abs(), (v1 - v0).abs()),
+                tex_pct: sheet.highlight_tex_pct,
+            }),
+        });
+    }
+    if let Some(zi) = state.map_zone {
+        let z = snap.map_zones.get(zi)?;
+        // Prefer AreaPOI (Brill…) then overlay sub-area under the cursor.
+        let mut best: Option<(f32, String)> = None;
+        let consider = |best: &mut Option<(f32, String)>, name: &str, pu: f32, pv: f32| {
+            let du = pu - u;
+            let dv = pv - v;
+            let d2 = du * du + dv * dv;
+            if d2 > 0.022 * 0.022 {
+                return;
+            }
+            if best.as_ref().map_or(true, |(bd, _)| d2 < *bd) {
+                *best = Some((d2, name.to_string()));
+            }
+        };
+        for lm in &z.landmarks {
+            consider(&mut best, &lm.name, lm.u, lm.v);
+        }
+        for p in &z.places {
+            consider(&mut best, &p.name, p.u, p.v);
+        }
+        let name = best.map(|(_, n)| n).unwrap_or_else(|| z.name.clone());
+        return Some(MapHoverFusion {
+            name,
+            highlight: None,
+        });
+    }
+    // Continent level: zone under cursor → `\<zone>\*Highlight` seated on its loc rect.
+    let i = zone_index_at_uv(snap, u, v)?;
+    let z = snap.map_zones.get(i)?;
+    let seat = continent_zone_highlight(snap.map_continent_rect, z.loc_rect, &z.map_file)?;
+    Some(MapHoverFusion {
+        name: z.name.clone(),
+        highlight: Some(seat),
+    })
+}
+
+/// Stock continent-level highlight seat (`0x4a822a` / WorldMapFrame.lua UpdateMapHighlight).
+fn continent_zone_highlight(
+    cont: (f32, f32, f32, f32),
+    zone: (f32, f32, f32, f32),
+    map_file: &str,
+) -> Option<MapHighlightSeat> {
+    let (cl, cr, ct, cb) = cont;
+    let (zl, zr, zt, zb) = zone;
+    let (w, h) = (zl - zr, zt - zb);
+    let (cont_w, cont_h) = (cl - cr, ct - cb);
+    if w == 0.0 || h == 0.0 || cont_w == 0.0 || cont_h == 0.0 {
+        return None;
+    }
+    let recip_x = 1.0 / cont_w;
+    let texture_x = recip_x * w;
+    let texture_y = (1.0 / cont_h) * h;
+    let scroll_x = recip_x * (cl - zl);
+    let scroll_y = (1.0 / cont_h) * (ct - zt);
+    // texPctY = dim / potdim, dim = ftol(h·128 / w); texPctX = 1.
+    let dim = ((h * 128.0) / w) as i64;
+    let potdim = next_pow2_i64(dim);
+    let tex_pct_y = if potdim > 0 {
+        dim as f32 / potdim as f32
+    } else {
+        0.0
+    };
+    Some(MapHighlightSeat {
+        file: map_file.to_string(),
+        scroll: (scroll_x, scroll_y),
+        size: (texture_x, texture_y),
+        tex_pct: (1.0, tex_pct_y),
+    })
+}
+
+fn next_pow2_i64(n: i64) -> i64 {
+    let mut p = 1i64;
+    while p < n {
+        p <<= 1;
+    }
+    p
+}
+
+
+fn paint_map_menu(frame: &mut Frame, state: &UiState, menu: &crate::state::MapMenu) {
+    if menu.uv.is_none() {
+        return;
+    }
+    let rows: Vec<(HitId, &str)> = vec![(phit::MAP_MENU_TELE, "传送到此处")];
+    let row_h = 24.0;
+    let w = 140.0;
+    let h = 8.0 + rows.len() as f32 * row_h;
+    let x = menu.anchor.x;
+    let mut y = menu.anchor.bottom() + 4.0;
+    // Anchor is the click point; flip above if it would hang far below.
+    if y + h > menu.anchor.y + 120.0 {
+        y = menu.anchor.y - h - 4.0;
+    }
+    let box_r = Rect::new(x, y, w, h);
+    let z = crate::state::Z_POPUP;
+    frame.backdrop(box_r.inset(1.0), z, tokens::PANEL, tokens::BORDER, 1.0);
+    for (i, (hid, label)) in rows.iter().enumerate() {
+        let rr = Rect::new(x + 4.0, y + 4.0 + i as f32 * row_h, w - 8.0, row_h - 2.0);
+        let hov = state.hover == Some(*hid);
         frame.border_box(
-            row,
-            Z + 4,
-            tokens::SLOT,
-            if sel || state.hover == Some(hid) {
-                tokens::HOVER
-            } else {
-                tokens::BORDER
-            },
+            rr,
+            z + 1,
+            if hov { [0.2, 0.25, 0.2, 1.0] } else { tokens::SLOT },
+            if hov { tokens::HOVER } else { tokens::BORDER },
         );
-        frame.label(
-            Rect::new(row.x + 6.0, row.y, row.w - 12.0, row.h),
-            Z + 5,
-            z.name.clone(),
-            12.0,
-            tokens::TEXT,
-            Align::Left,
-        );
+        frame.label(rr, z + 2, (*label).to_string(), 12.0, tokens::TEXT, Align::Left);
         frame.hits.push(crate::quad::Hit {
-            id: hid,
-            rect: row,
-            z: Z + 6,
+            id: *hid,
+            rect: rr,
+            z: z + 3,
         });
     }
 }
 
 fn map_art(state: &UiState, snap: &Snapshot) -> (String, (f32, f32, f32, f32)) {
+    if state.map_world {
+        return (String::new(), (0.0, 0.0, 0.0, 0.0));
+    }
     if let Some(i) = state.map_zone {
         if let Some(z) = snap.map_zones.get(i) {
             return (z.map_file.clone(), z.loc_rect);
@@ -832,6 +2170,9 @@ fn map_art(state: &UiState, snap: &Snapshot) -> (String, (f32, f32, f32, f32)) {
 }
 
 fn player_map_uv(state: &UiState, snap: &Snapshot) -> Option<(f32, f32)> {
+    if state.map_world {
+        return player_world_sheet_uv(snap);
+    }
     let (_file, (l, r, t, b)) = map_art(state, snap);
     if (l - r).abs() < 1.0 || (t - b).abs() < 1.0 {
         return None;
@@ -846,84 +2187,180 @@ fn player_map_uv(state: &UiState, snap: &Snapshot) -> Option<(f32, f32)> {
     }
 }
 
-fn paint_options(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
-    let r = panel_shell_size(frame, state, snap, "选项", 400.0, 420.0);
+/// Player pip on the Azeroth sheet: stock `world_uv` (`0x4a7360` world mode).
+fn player_world_sheet_uv(snap: &Snapshot) -> Option<(f32, f32)> {
+    let sheet = snap
+        .map_world_sheets
+        .iter()
+        .find(|s| s.map_id == snap.map_id)?;
+    if sheet.scale <= 0.0 {
+        return None;
+    }
+    // Same constants as benilla_world::map_proj (62.625×41.75 tile sheet, 533.3333 yd/tile).
+    const SPAN_U: f32 = 62.625;
+    const SPAN_V: f32 = 41.75;
+    const TILE_YARDS: f32 = 533.333_3;
+    let k_u = 1.0 / (SPAN_U * TILE_YARDS);
+    let k_v = 1.0 / (SPAN_V * TILE_YARDS);
+    let u = (sheet.offset_u * (1.0 / SPAN_U) + 0.5) - snap.pos_y * k_u * sheet.scale;
+    let v = (sheet.offset_v * (1.0 / SPAN_V) + 0.5) - snap.pos_x * k_v * sheet.scale;
+    if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+        Some((u, v))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn continent_index_at_world_uv(snap: &Snapshot, u: f32, v: f32) -> Option<usize> {
+    snap.map_world_sheets.iter().position(|s| {
+        let (u0, v0, u1, v1) = s.world_rect;
+        u >= u0.min(u1) && u <= u0.max(u1) && v >= v0.min(v1) && v <= v0.max(v1)
+    })
+}
+
+/// Smallest continent zone whose WorldMapArea rect contains the canvas UV.
+pub(crate) fn zone_index_at_uv(snap: &Snapshot, u: f32, v: f32) -> Option<usize> {
+    let (cl, cr, ct, cb) = snap.map_continent_rect;
+    if (cl - cr).abs() < 1.0 || (ct - cb).abs() < 1.0 {
+        return None;
+    }
+    let wy = cl - (cl - cr) * u;
+    let wx = ct - (ct - cb) * v;
+    let mut best: Option<(usize, f32)> = None;
+    for (i, z) in snap.map_zones.iter().enumerate() {
+        let (l, r, t, b) = z.loc_rect;
+        let in_y = (wy - r) * (l - wy) >= 0.0;
+        let in_x = (wx - b) * (t - wx) >= 0.0;
+        if !(in_y && in_x) {
+            continue;
+        }
+        let area = (l - r).abs() * (t - b).abs();
+        if area <= 0.0 {
+            continue;
+        }
+        if best.map_or(true, |(_, a)| area < a) {
+            best = Some((i, area));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+fn paint_options(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    // Row rhythm: [label | detail/value | control]; sections share one column.
+    const ROW_H: f32 = 36.0;
+    const ROW_GAP: f32 = 6.0;
+    const SEC_GAP: f32 = 14.0;
+    const SEC_H: f32 = 18.0;
+    let body_h = SEC_H
+        + 3.0 * ROW_H
+        + 2.0 * ROW_GAP
+        + SEC_GAP
+        + SEC_H
+        + 3.0 * ROW_H
+        + 2.0 * ROW_GAP
+        + 16.0;
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        "options",
+        "选项",
+        crate::chrome::width::M,
+        crate::chrome::TITLE_H + 8.0 + body_h,
+    );
     let o = &snap.options;
+    let cx = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+    let mut y = crate::chrome::after_title(r);
 
+    options_section(frame, state, cx, y, cw, "玩法");
+    y += SEC_H + 4.0;
     toggle_row(
         frame,
         state,
-        Rect::new(r.x + 20.0, r.y + 48.0, r.w - 40.0, 32.0),
-        id::OPT_AUTOLOOT,
-        "自动拾取",
-        "掉落直接进背包（Shift 临时取消）",
-        o.autoloot,
+        Rect::new(cx, y, cw, ROW_H),
+        id::OPT_SPELL_TIPS,
+        "技能说明",
+        "悬停动作条与增益/减益时显示说明",
+        o.spell_tips,
     );
+    y += ROW_H + ROW_GAP;
     toggle_row(
         frame,
         state,
-        Rect::new(r.x + 20.0, r.y + 92.0, r.w - 40.0, 32.0),
-        id::OPT_LOOT_SPAM,
-        "详细拾取信息",
-        "聊天里显示每件掉落",
-        o.loot_spam,
+        Rect::new(cx, y, cw, ROW_H),
+        id::OPT_TARGET_OVERHEAD,
+        "目标头顶血量",
+        "目标在附近时在其头顶显示生命值",
+        o.target_overhead_hp,
     );
+    y += ROW_H + ROW_GAP;
     toggle_row(
         frame,
         state,
-        Rect::new(r.x + 20.0, r.y + 136.0, r.w - 40.0, 32.0),
-        id::OPT_COMBAT_TEXT,
-        "战斗伤害数字",
-        "屏幕上显示近战/法术伤害",
-        o.combat_damage,
-    );
-    toggle_row(
-        frame,
-        state,
-        Rect::new(r.x + 20.0, r.y + 180.0, r.w - 40.0, 32.0),
-        id::OPT_GUILD_NAME,
-        "显示公会铭牌",
-        "玩家姓名旁显示公会名",
-        o.player_guild_name,
+        Rect::new(cx, y, cw, ROW_H),
+        id::OPT_LOOT_FX,
+        "拾取特效",
+        "获得物品时图标飞入右下角背包",
+        o.loot_fx,
     );
 
+    y += ROW_H + SEC_GAP;
+    options_section(frame, state, cx, y, cw, "音量");
+    y += SEC_H + 4.0;
     volume_row(
         frame,
         state,
-        Rect::new(r.x + 20.0, r.y + 228.0, r.w - 40.0, 36.0),
+        Rect::new(cx, y, cw, ROW_H),
         "主音量",
         o.master_volume,
         id::OPT_VOL_DOWN,
         id::OPT_VOL_UP,
     );
+    y += ROW_H + ROW_GAP;
     volume_row(
         frame,
         state,
-        Rect::new(r.x + 20.0, r.y + 274.0, r.w - 40.0, 36.0),
+        Rect::new(cx, y, cw, ROW_H),
         "音乐",
         o.music_volume,
         id::OPT_MUSIC_DOWN,
         id::OPT_MUSIC_UP,
     );
+    y += ROW_H + ROW_GAP;
     volume_row(
         frame,
         state,
-        Rect::new(r.x + 20.0, r.y + 320.0, r.w - 40.0, 36.0),
+        Rect::new(cx, y, cw, ROW_H),
         "音效",
         o.sound_volume,
         id::OPT_SOUND_DOWN,
         id::OPT_SOUND_UP,
     );
+}
 
-    frame.label(
-        Rect::new(r.x + 20.0, r.y + 364.0, r.w - 40.0, 36.0),
-        Z + 4,
-        "界面：Rust 原生（Adapta 固定座位）".to_string(),
-        11.0,
-        tokens::TEXT_DIM,
+/// Gold section title + hairline rule under the content column.
+fn options_section(frame: &mut Frame, state: &UiState, x: f32, y: f32, w: f32, title: &str) {
+    let z = state.panel_paint_z;
+    frame.label_outlined(
+        Rect::new(x, y, w, 16.0),
+        z + 4,
+        title,
+        12.0,
+        tokens::TITLE,
         Align::Left,
     );
+    // Rule sits under the glyph baseline so the title reads as a band header.
+    frame.fill(
+        Rect::new(x, y + 16.0, w, 1.0),
+        z + 4,
+        [tokens::TITLE[0], tokens::TITLE[1], tokens::TITLE[2], 0.35],
+    );
 }
+
+/// Shared label column width so toggle and volume rows share one vertical edge.
+const OPT_LABEL_W: f32 = 108.0;
+const OPT_CTRL_PAD: f32 = 10.0;
 
 fn toggle_row(
     frame: &mut Frame,
@@ -934,47 +2371,70 @@ fn toggle_row(
     hint: &str,
     on: bool,
 ) {
-    let border = if state.hover == Some(hid) {
-        tokens::HOVER
-    } else {
-        tokens::BORDER
-    };
-    frame.border_box(rect, Z + 4, tokens::SLOT, border);
-    let box_r = Rect::new(rect.x + 8.0, rect.y + 6.0, 20.0, 20.0);
-    frame.border_box(
-        box_r,
-        Z + 5,
-        if on {
-            [0.2, 0.55, 0.2, 1.0]
-        } else {
-            tokens::PANEL
-        },
-        tokens::BORDER,
-    );
-    if on {
-        frame.label(box_r, Z + 6, "✓", 14.0, tokens::TEXT, Align::Center);
-    }
+    let z = state.panel_paint_z;
+    let hover = state.hover == Some(hid);
+    let border = if hover { tokens::HOVER } else { tokens::BORDER };
+    frame.border_box(rect, z + 4, tokens::SLOT, border);
+
+    // [label | hint | checkbox]
     frame.label(
-        Rect::new(rect.x + 36.0, rect.y + 2.0, rect.w - 44.0, 16.0),
-        Z + 5,
+        Rect::new(rect.x + 12.0, rect.y, OPT_LABEL_W, rect.h),
+        z + 5,
         title,
         13.0,
         tokens::TEXT,
         Align::Left,
     );
+    let box_sz = 18.0;
+    let box_r = Rect::new(
+        rect.right() - OPT_CTRL_PAD - box_sz,
+        rect.y + ((rect.h - box_sz) * 0.5).floor(),
+        box_sz,
+        box_sz,
+    );
+    let mid_x = rect.x + 12.0 + OPT_LABEL_W + 8.0;
+    let mid_w = (box_r.x - 10.0 - mid_x).max(0.0);
     frame.label(
-        Rect::new(rect.x + 36.0, rect.y + 16.0, rect.w - 44.0, 14.0),
-        Z + 5,
+        Rect::new(mid_x, rect.y, mid_w, rect.h),
+        z + 5,
         hint,
-        10.0,
+        11.0,
         tokens::TEXT_DIM,
         Align::Left,
     );
+
+    let rim = if on {
+        tokens::STAT_BUFF
+    } else if hover {
+        tokens::HOVER
+    } else {
+        tokens::BORDER
+    };
+    frame.border_box(box_r, z + 5, tokens::BAR_WELL, rim);
+    if on {
+        paint_checkmark(frame, box_r, z + 7, tokens::STAT_BUFF);
+    }
     frame.hits.push(crate::quad::Hit {
         id: hid,
         rect,
-        z: Z + 7,
+        z: z + 8,
     });
+}
+
+/// Stepped ✓ inside `box_r` so the mark doesn't depend on glyph coverage.
+fn paint_checkmark(frame: &mut Frame, box_r: Rect, z: u32, color: [f32; 4]) {
+    let x0 = box_r.x + 3.5;
+    let y0 = box_r.y + box_r.h * 0.52;
+    for i in 0..3 {
+        let t = i as f32;
+        frame.fill(Rect::new(x0 + t * 1.8, y0 + t * 1.4, 2.6, 2.2), z, color);
+    }
+    let x1 = x0 + 5.0;
+    let y1 = y0 + 4.0;
+    for i in 0..5 {
+        let t = i as f32;
+        frame.fill(Rect::new(x1 + t * 1.7, y1 - t * 1.9, 2.6, 2.2), z, color);
+    }
 }
 
 fn volume_row(
@@ -986,48 +2446,125 @@ fn volume_row(
     down: HitId,
     up: HitId,
 ) {
+    // [label | bar + % | − +]
+    const BTN: f32 = 26.0;
+    const GAP: f32 = 4.0;
+    const PCT_W: f32 = 40.0;
+    let z = state.panel_paint_z;
+    let hover_row = state.hover == Some(down) || state.hover == Some(up);
+    frame.border_box(
+        rect,
+        z + 4,
+        tokens::SLOT,
+        if hover_row {
+            tokens::HOVER
+        } else {
+            tokens::BORDER
+        },
+    );
+
     frame.label(
-        Rect::new(rect.x, rect.y, 80.0, 18.0),
-        Z + 4,
+        Rect::new(rect.x + 12.0, rect.y, OPT_LABEL_W, rect.h),
+        z + 5,
         title,
         13.0,
         tokens::TEXT,
         Align::Left,
     );
-    let bar = Rect::new(rect.x + 90.0, rect.y + 6.0, rect.w - 180.0, 12.0);
-    frame.bar(bar, Z + 4, value.clamp(0.0, 1.0), tokens::HOVER);
+
+    let up_r = Rect::new(
+        rect.right() - OPT_CTRL_PAD - BTN,
+        rect.y + ((rect.h - BTN) * 0.5).floor(),
+        BTN,
+        BTN,
+    );
+    let down_r = Rect::new(up_r.x - GAP - BTN, up_r.y, BTN, BTN);
+
+    let mid_x = rect.x + 12.0 + OPT_LABEL_W + 8.0;
+    let mid_right = down_r.x - 10.0;
+    let mid_w = (mid_right - mid_x).max(48.0);
+    let pct = Rect::new(mid_x + mid_w - PCT_W, rect.y, PCT_W, rect.h);
+    let bar_h = 10.0;
+    let bar = Rect::new(
+        mid_x,
+        rect.y + ((rect.h - bar_h) * 0.5).floor(),
+        (pct.x - 8.0 - mid_x).max(36.0),
+        bar_h,
+    );
+    let v = value.clamp(0.0, 1.0);
+    frame.bar(bar, z + 5, v, tokens::HOVER);
     frame.label(
-        Rect::new(bar.right() + 8.0, rect.y, 40.0, 18.0),
-        Z + 5,
-        format!("{:.0}%", value.clamp(0.0, 1.0) * 100.0),
+        pct,
+        z + 6,
+        format!("{:.0}%", v * 100.0),
         12.0,
-        tokens::TEXT_DIM,
-        Align::Left,
+        tokens::TITLE,
+        Align::Right,
     );
-    let br = Rect::new(rect.right() - 64.0, rect.y, 28.0, 28.0);
-    frame.button(down, br, Z + 5, "−", state.hover == Some(down));
-    frame.button(
-        up,
-        Rect::new(rect.right() - 32.0, rect.y, 28.0, 28.0),
-        Z + 5,
-        "+",
-        state.hover == Some(up),
-    );
+    frame.button(down, down_r, z + 5, "−", state.hover == Some(down));
+    frame.button(up, up_r, z + 5, "+", state.hover == Some(up));
 }
 
-fn paint_spellbook(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
-    const VIS: usize = 12;
-    const ROW_H: f32 = 34.0;
-    let total = snap.spells.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
-    let h = 48.0 + VIS as f32 * ROW_H + 8.0;
-    let r = panel_shell_size(frame, state, snap, "法术书", 400.0, h.max(280.0));
-    list_pager(frame, state, r);
+fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    use crate::input::{spellbook_list_offset, SPELLBOOK_VISIBLE};
+    const VIS: usize = SPELLBOOK_VISIBLE;
+    const COLS: usize = 2;
+    const ROW_H: f32 = crate::chrome::list_row::H;
+    const ICON: f32 = crate::chrome::list_row::ICON;
+    const ICON_PAD: f32 = crate::chrome::list_row::ICON_PAD;
+    const TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
+    const NAME_SIZE: f32 = 12.0;
+    let rows_n = VIS.div_ceil(COLS);
+    let tab_h = crate::chrome::TOOL_H;
+    let h = crate::chrome::TITLE_H + 4.0 + tab_h + 8.0 + rows_n as f32 * ROW_H + 8.0;
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        "spellbook",
+        "法术书",
+        crate::chrome::width::L,
+        h.max(280.0),
+    );
+
+    let tab = state.spell_tab.min(snap.spell_tabs.len().saturating_sub(1));
+    let (slice_off, slice_len) = if let Some(t) = snap.spell_tabs.get(tab) {
+        (t.offset, t.count)
+    } else {
+        (0, snap.spells.len())
+    };
+    // Heal overshot pager state so hover/cast stay aligned with the painted cells.
+    let off = spellbook_list_offset(state, snap);
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
+
+    // Tabs + pager share one tool row; pager is content-right-aligned.
+    let tab_y = crate::chrome::after_title(r);
+    let pager_x = crate::chrome::pager_left(r);
+    let mut x = crate::chrome::content_x(r);
+    for (i, t) in snap.spell_tabs.iter().enumerate().take(8) {
+        let hid = HitId(id::SPELL_TAB_BASE.0 + i as u32);
+        let tw = (t.name.chars().count() as f32 * 12.0 + 16.0).clamp(56.0, 100.0);
+        if x + tw > pager_x - 4.0 {
+            break;
+        }
+        frame.button(
+            hid,
+            Rect::new(x, tab_y, tw, tab_h),
+            state.panel_paint_z + 4,
+            &t.name,
+            i == tab || state.hover == Some(hid),
+        );
+        x += tw + 4.0;
+    }
+    crate::chrome::paint_content_pager(frame, state, r, tab_y, tab_h, state.panel_paint_z + 4);
+
+    let list_y0 = tab_y + tab_h + 8.0;
     if snap.spells.is_empty() {
         frame.label(
-            Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 24.0),
-            Z + 4,
+            Rect::new(crate::chrome::content_x(r), list_y0, crate::chrome::content_w(r), 24.0),
+            state.panel_paint_z + 4,
             "（空）".to_string(),
             13.0,
             tokens::TEXT_DIM,
@@ -1035,87 +2572,102 @@ fn paint_spellbook(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         );
         return;
     }
-    for (j, row) in snap.spells.iter().skip(off).take(VIS).enumerate() {
-        let yr = r.y + 40.0 + j as f32 * ROW_H;
-        let hr = Rect::new(r.x + 10.0, yr, r.w - 20.0, ROW_H - 4.0);
+
+    let col_gap = 4.0;
+    let col_w = ((crate::chrome::content_w(r) - col_gap) / COLS as f32).max(40.0);
+    let cx0 = crate::chrome::content_x(r);
+    for (j, row) in snap
+        .spells
+        .iter()
+        .skip(slice_off + off)
+        .take(VIS.min(slice_len.saturating_sub(off)))
+        .enumerate()
+    {
+        let c = j % COLS;
+        let row_i = j / COLS;
+        let hr = Rect::new(
+            cx0 + c as f32 * (col_w + col_gap),
+            list_y0 + row_i as f32 * ROW_H,
+            col_w,
+            ROW_H - 4.0,
+        );
         let hid = HitId(phit::SPELL_CAST.0 + j as u32);
         let border = if state.hover == Some(hid) {
             tokens::HOVER
         } else {
             tokens::BORDER
         };
-        frame.border_box(hr, Z + 4, tokens::SLOT, border);
+        frame.border_box(hr, state.panel_paint_z + 4, tokens::SLOT, border);
+        let icon_r = Rect::new(
+            hr.x + ICON_PAD,
+            hr.y + (hr.h - ICON) * 0.5,
+            ICON,
+            ICON,
+        );
         if let Some(icon) = &row.icon {
             frame.quads.push(crate::quad::Quad {
-                rect: Rect::new(hr.x + 3.0, hr.y + 4.0, 24.0, 24.0),
-                z: Z + 5,
+                rect: icon_r,
+                z: state.panel_paint_z + 5,
                 color: [1.0, 1.0, 1.0, 1.0],
                 texture: Some(tokens::icon(icon)),
+                uv: Some(tokens::ICON_CROP),
                 text: None,
             });
         }
+        // Name only — detail lives in the hover tip.
+        let text_x = icon_r.right() + TEXT_GAP;
+        let text_w = (hr.right() - text_x - 2.0).max(24.0);
         frame.label(
-            Rect::new(hr.x + 32.0, hr.y + 2.0, hr.w - 40.0, 16.0),
-            Z + 5,
-            row.name.clone(),
-            12.0,
+            Rect::new(text_x, hr.y, text_w, hr.h),
+            state.panel_paint_z + 5,
+            clip_line(&row.name, text_w, NAME_SIZE),
+            NAME_SIZE,
             tokens::TEXT,
             Align::Left,
         );
-        if !row.detail.is_empty() {
-            frame.label(
-                Rect::new(hr.x + 32.0, hr.y + 16.0, hr.w - 40.0, 14.0),
-                Z + 5,
-                row.detail.clone(),
-                10.0,
-                tokens::TEXT_DIM,
-                Align::Left,
-            );
-        }
         frame.hits.push(crate::quad::Hit {
             id: hid,
             rect: hr,
-            z: Z + 6,
+            z: state.panel_paint_z + 6,
         });
     }
-    frame.label(
-        Rect::new(r.x + 12.0, r.bottom() - 18.0, r.w - 24.0, 14.0),
-        Z + 4,
-        "Shift+点击 放到动作条",
-        10.0,
-        tokens::TEXT_DIM,
-        Align::Left,
-    );
 }
 
-fn paint_keybinds(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
-    const VIS: usize = 12;
+fn paint_keybinds(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const ROW_H: f32 = 24.0;
+    let vis = crate::input::KEYBIND_VISIBLE;
     let rows = &snap.keybinds;
-    let total = rows.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
-    let h = 48.0 + VIS as f32 * ROW_H + 56.0;
-    let r = panel_shell_size(frame, state, snap, "按键绑定", 440.0, h.max(300.0));
+    let off = crate::input::keybind_list_offset(state, snap);
+    let h = 48.0 + vis as f32 * ROW_H + 12.0;
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        "keybind",
+        "按键绑定",
+        crate::chrome::width::L,
+        h.max(300.0),
+    );
     list_pager(frame, state, r);
     if rows.is_empty() {
         frame.label(
             Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 24.0),
-            Z + 4,
+            state.panel_paint_z + 4,
             "（主机尚未填充绑定表）".to_string(),
             12.0,
             tokens::TEXT_DIM,
             Align::Left,
         );
     } else {
-        for (j, kb) in rows.iter().skip(off).take(VIS).enumerate() {
+        for (j, kb) in rows.iter().skip(off).take(vis).enumerate() {
             let yr = r.y + 40.0 + j as f32 * ROW_H;
             let hr = Rect::new(r.x + 12.0, yr, r.w - 24.0, ROW_H - 2.0);
             let hid = HitId(id::KEYBIND_ROW_BASE.0 + j as u32);
-            let listening = state.keybind_listen == Some(off + j);
+            let abs = off + j;
+            let listening = state.keybind_listen == Some(abs);
             frame.border_box(
                 hr,
-                Z + 4,
+                state.panel_paint_z + 4,
                 tokens::SLOT,
                 if listening || state.hover == Some(hid) {
                     tokens::HOVER
@@ -1123,16 +2675,10 @@ fn paint_keybinds(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
                     tokens::BORDER
                 },
             );
-            let zh = keybind_command_zh(&kb.command);
-            let cmd_show = if zh.is_empty() {
-                kb.command.clone()
-            } else {
-                format!("{}  ({})", zh, kb.command)
-            };
             frame.label(
                 Rect::new(hr.x + 8.0, hr.y, hr.w * 0.55, hr.h),
-                Z + 5,
-                cmd_show,
+                state.panel_paint_z + 5,
+                keybind_command_zh(&kb.command),
                 12.0,
                 tokens::TEXT,
                 Align::Left,
@@ -1146,7 +2692,7 @@ fn paint_keybinds(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             };
             frame.label(
                 Rect::new(hr.x + hr.w * 0.55, hr.y, hr.w * 0.45 - 8.0, hr.h),
-                Z + 5,
+                state.panel_paint_z + 5,
                 keys,
                 12.0,
                 if listening {
@@ -1159,63 +2705,47 @@ fn paint_keybinds(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             frame.hits.push(crate::quad::Hit {
                 id: hid,
                 rect: hr,
-                z: Z + 6,
+                z: state.panel_paint_z + 6,
             });
         }
-    }
-    let footer = [
-        "B 背包 · P 法术书 · C 角色 · Esc 菜单",
-        "右键绑定行可清除（主机处理 KeybindClear）",
-    ];
-    for (i, line) in footer.iter().enumerate() {
-        frame.label(
-            Rect::new(r.x + 12.0, r.bottom() - 44.0 + i as f32 * 18.0, r.w - 24.0, 16.0),
-            Z + 4,
-            (*line).to_string(),
-            10.0,
-            tokens::TEXT_DIM,
-            Align::Left,
-        );
     }
 }
 
 fn list_pager(frame: &mut Frame, state: &UiState, r: Rect) {
-    frame.button(
-        id::LIST_PREV,
-        Rect::new(r.right() - 84.0, r.y + 5.0, 26.0, 20.0),
-        Z + 3,
-        "‹",
-        state.hover == Some(id::LIST_PREV),
-    );
-    frame.button(
-        id::LIST_NEXT,
-        Rect::new(r.right() - 56.0, r.y + 5.0, 26.0, 20.0),
-        Z + 3,
-        "›",
-        state.hover == Some(id::LIST_NEXT),
-    );
+    crate::chrome::paint_title_pager(frame, state, r, state.panel_paint_z + 3);
 }
 
 fn item_list(
     frame: &mut Frame,
-    state: &UiState,
+    state: &mut UiState,
     snap: &Snapshot,
+    key: &str,
     title: &str,
     rows: &[ItemRow],
     base: HitId,
 ) {
-    const VIS: usize = 12;
+    const VIS: usize = crate::input::NPC_ITEM_LIST_VISIBLE;
+    const COLS: usize = 2;
+    // Same pitch / icon as craft + achievements (`chrome::list_row`).
+    const ROW_H: f32 = crate::chrome::list_row::H;
+    const ICON: f32 = crate::chrome::list_row::ICON;
+    const ICON_PAD: f32 = crate::chrome::list_row::ICON_PAD;
+    const TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
+    const NAME_SIZE: f32 = 12.0;
     let total = rows.len();
-    let max_off = total.saturating_sub(VIS);
-    let off = state.list_offset.min(max_off);
-    let show = total.saturating_sub(off).min(VIS);
-    let h = 48.0 + show as f32 * 28.0 + 12.0;
-    let r = panel_shell_size(frame, state, snap, title, 400.0, h.max(200.0));
+    // Same clamp as hover tip / click — shared list_offset can overshoot from another window.
+    let off = crate::input::npc_item_list_offset(state, total);
+    let rows_n = VIS.div_ceil(COLS);
+    // Title + gap + painted rows (ROW_H-4 each, ROW_H pitch) + PAD bottom — match side inset.
+    let list_h = (rows_n as f32 - 1.0).max(0.0) * ROW_H + (ROW_H - 4.0);
+    let h = crate::chrome::TITLE_H + 4.0 + list_h + crate::chrome::PAD;
+    let r = panel_shell_size(frame, state, snap, key, title, crate::chrome::width::L, h.max(200.0));
     list_pager(frame, state, r);
+    let list_y0 = crate::chrome::after_title(r);
     if rows.is_empty() {
         frame.label(
-            Rect::new(r.x + 16.0, r.y + 48.0, r.w - 32.0, 24.0),
-            Z + 4,
+            Rect::new(crate::chrome::content_x(r), list_y0, crate::chrome::content_w(r), 24.0),
+            state.panel_paint_z + 4,
             "（空）".to_string(),
             13.0,
             tokens::TEXT_DIM,
@@ -1223,94 +2753,103 @@ fn item_list(
         );
         return;
     }
+    let col_gap = 4.0;
+    let col_w = ((crate::chrome::content_w(r) - col_gap) / COLS as f32).max(40.0);
+    let cx0 = crate::chrome::content_x(r);
     for (i, row) in rows.iter().skip(off).take(VIS).enumerate() {
-        let has_detail = !row.detail.is_empty();
-        let row_h = if has_detail { 36.0 } else { 26.0 };
-        let yr = r.y + 36.0 + i as f32 * (row_h + 2.0);
-        let hr = Rect::new(r.x + 10.0, yr, r.w - 20.0, row_h);
+        let c = i % COLS;
+        let row_i = i / COLS;
+        let hr = Rect::new(
+            cx0 + c as f32 * (col_w + col_gap),
+            list_y0 + row_i as f32 * ROW_H,
+            col_w,
+            ROW_H - 4.0,
+        );
         let hid = HitId(base.0 + i as u32);
         let border = if state.hover == Some(hid) {
             tokens::HOVER
         } else {
             tokens::BORDER
         };
-        frame.border_box(hr, Z + 4, tokens::SLOT, border);
+        frame.border_box(hr, state.panel_paint_z + 4, tokens::SLOT, border);
+        let icon_r = Rect::new(
+            hr.x + ICON_PAD,
+            hr.y + (hr.h - ICON) * 0.5,
+            ICON,
+            ICON,
+        );
         if let Some(icon) = &row.icon {
             frame.quads.push(crate::quad::Quad {
-                rect: Rect::new(hr.x + 3.0, hr.y + 3.0, 20.0, 20.0),
-                z: Z + 5,
+                rect: icon_r,
+                z: state.panel_paint_z + 5,
                 color: [1.0, 1.0, 1.0, 1.0],
                 texture: Some(tokens::icon(icon)),
+                uv: Some(tokens::ICON_CROP),
                 text: None,
             });
         }
-        let name_w = if row.price > 0 {
-            hr.w - 120.0
+        // Digits + 13px coin icons (compact); room for ~4-digit gold.
+        let price_w = if row.price > 0 { 88.0 } else { 0.0 };
+        let text_x = icon_r.right() + TEXT_GAP;
+        let name_w = (hr.right() - text_x - price_w - 2.0).max(24.0);
+        // Trainer / merchant: stock green / red / grey by learnability (skill short → 红).
+        let unavailable = row.detail.contains("不可") || row.detail.contains("不够");
+        let known = row.detail.contains("已学");
+        let name_color = if unavailable {
+            tokens::STAT_DEBUFF
+        } else if known {
+            tokens::TEXT_DIM
         } else {
-            hr.w - 36.0
+            tokens::TEXT
         };
-        let name_y = if has_detail { hr.y } else { hr.y };
+        // Known recipes / trainer rows: show「已学会」in the list (tip still carries it too).
+        let label = if known {
+            format!("{}（已学会）", row.name)
+        } else {
+            row.name.clone()
+        };
         frame.label(
-            Rect::new(hr.x + 28.0, name_y, name_w, if has_detail { 16.0 } else { hr.h }),
-            Z + 5,
-            row.name.clone(),
-            12.0,
-            tokens::TEXT,
+            Rect::new(text_x, hr.y, name_w, hr.h),
+            state.panel_paint_z + 5,
+            clip_line(&label, name_w, NAME_SIZE),
+            NAME_SIZE,
+            name_color,
             Align::Left,
         );
-        if has_detail {
-            frame.label(
-                Rect::new(hr.x + 28.0, hr.y + 16.0, name_w, 16.0),
-                Z + 5,
-                row.detail.clone(),
-                10.0,
-                tokens::TEXT_DIM,
-                Align::Left,
-            );
+        if unavailable {
+            // Same red wash as craft rows when materials / skill gate fails.
+            frame.fill(hr, state.panel_paint_z + 7, [0.85, 0.12, 0.1, 0.18]);
         }
         if row.price > 0 {
-            paint_copper_price_for(
+            crate::money::paint(
                 frame,
-                Rect::new(hr.right() - 108.0, hr.y, 100.0, hr.h),
+                Rect::new(hr.right() - price_w - 2.0, hr.y, price_w, hr.h),
+                state.panel_paint_z + 5,
                 row.price,
+                crate::money::MoneyStyle::Compact,
             );
         }
         frame.hits.push(crate::quad::Hit {
             id: hid,
             rect: hr,
-            z: Z + 6,
+            z: state.panel_paint_z + 6,
         });
     }
 }
 
-fn copper_short(copper: u32) -> String {
-    let g = copper / 10000;
-    let s = (copper / 100) % 100;
-    let c = copper % 100;
-    if g > 0 {
-        format!("{g}金{s}银{c}铜")
-    } else if s > 0 {
-        format!("{s}银{c}铜")
-    } else {
-        format!("{c}铜")
-    }
-}
-
-fn paint_copper_price_for(frame: &mut Frame, r: Rect, copper: u32) {
-    let g = copper / 10000;
-    let color = if g > 0 {
-        tokens::GOLD
-    } else if (copper / 100) % 100 > 0 {
-        [0.82, 0.82, 0.82, 1.0]
-    } else {
-        [0.72, 0.45, 0.20, 1.0]
-    };
-    frame.label(r, Z + 5, copper_short(copper), 11.0, color, Align::Right);
-}
-
-fn keybind_command_zh(command: &str) -> &'static str {
+fn keybind_command_zh(command: &str) -> String {
     let upper = command.to_ascii_uppercase();
-    match upper.as_str() {
+    if let Some(n) = upper.strip_prefix("ACTIONBUTTON") {
+        if let Ok(i) = n.parse::<u32>() {
+            return format!("动作条 {i}");
+        }
+    }
+    if let Some(n) = upper.strip_prefix("SHAPESHIFTBUTTON") {
+        if let Ok(i) = n.parse::<u32>() {
+            return format!("姿态栏 {i}");
+        }
+    }
+    let zh = match upper.as_str() {
         "MOVEFORWARD" => "前进",
         "MOVEBACKWARD" => "后退",
         "TURNLEFT" => "左转",
@@ -1320,7 +2859,8 @@ fn keybind_command_zh(command: &str) -> &'static str {
         "JUMP" => "跳跃",
         "SITORSTAND" => "坐下/站立",
         "TOGGLESHEATH" => "拔剑/收剑",
-        "TOGGLEAUTORUN" | "TOGGLERUN" => "自动奔跑",
+        "TOGGLEAUTORUN" => "自动奔跑",
+        "TOGGLERUN" => "走跑切换",
         "TARGETNEARESTENEMY" => "选中最近敌人",
         "TARGETPREVIOUSENEMY" => "选中上一个敌人",
         "TARGETNEARESTFRIEND" => "选中最近友方",
@@ -1328,48 +2868,92 @@ fn keybind_command_zh(command: &str) -> &'static str {
         "INTERACTTARGET" => "与目标互动",
         "OPENALLBAGS" => "打开所有背包",
         "TOGGLECHARACTER0" => "角色界面",
+        "TOGGLECHARACTER1" => "声望",
+        "TOGGLECHARACTER2" => "技能",
+        "TOGGLECHARACTER3" => "荣誉",
+        "TOGGLECHARACTER4" => "宠物",
         "TOGGLESPELLBOOK" => "法术书",
-        "TOGGLEBAG" | "TOGGLEBACKPACK" => "背包",
+        "TOGGLEBAG" => "背包",
+        "TOGGLEBACKPACK" => "主背包",
         "TOGGLEWORLDMAP" => "世界地图",
         "TOGGLEMINIMAP" => "小地图",
         "TOGGLEQUESTLOG" => "任务日志",
         "TOGGLESOCIAL" => "社交",
-        cmd if cmd.starts_with("ACTIONBUTTON") => "动作条",
-        cmd if cmd.starts_with("SHAPESHIFTBUTTON") => "形态/姿态",
-        _ => "",
-    }
+        "TOGGLELFGPARENT" => "寻求组队",
+        "TOGGLECHANNELTAB" => "频道",
+        "TOGGLEKEYRING" => "钥匙链",
+        _ => command,
+    };
+    zh.to_string()
 }
 
-fn gossip(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const VIS: usize = 16;
+    const GREET_FONT: f32 = 13.0;
+    const GREET_LINE: f32 = 18.0;
+    const ROW_H: f32 = 34.0;
+    const ICON: f32 = 18.0;
     let total = snap.gossip.len();
     let max_off = total.saturating_sub(VIS);
+    // Keep list_offset aligned with the painted page (leftover › from another panel
+    // used to make every option click look up past the end and do nothing).
     let off = state.list_offset.min(max_off);
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
     let n = total.saturating_sub(off).min(VIS);
-    let greet_h = if snap.gossip_text.is_empty() {
+
+    let panel_w = crate::chrome::width::M;
+    let text_w = panel_w - crate::chrome::PAD * 2.0;
+    let greet_lines: Vec<String> = if snap.gossip_text.is_empty() {
+        Vec::new()
+    } else {
+        snap.gossip_text
+            .lines()
+            .flat_map(|line| {
+                if line.is_empty() {
+                    vec![String::new()]
+                } else {
+                    wrap_tip_line(line, text_w, GREET_FONT)
+                }
+            })
+            .collect()
+    };
+    let greet_h = if greet_lines.is_empty() {
         0.0
     } else {
-        56.0
+        greet_lines.len() as f32 * GREET_LINE + 6.0
     };
-    let h = 48.0 + greet_h + n as f32 * 30.0 + 16.0;
-    let r = panel_shell_size(frame, state, snap, "对话", 420.0, h.max(180.0));
-    list_pager(frame, state, r);
-    let mut y = r.y + 36.0;
-    if !snap.gossip_text.is_empty() {
+    let options_h = if total == 0 { 28.0 } else { n as f32 * ROW_H };
+    let gap = if greet_h > 0.0 && total > 0 { 8.0 } else { 0.0 };
+    // Height follows content — no forced empty plate (spirit healer is one short option).
+    let h = crate::chrome::TITLE_H + 8.0 + greet_h + gap + options_h + crate::chrome::PAD;
+    let r = panel_shell_size(frame, state, snap, "gossip", "对话", panel_w, h);
+    // ‹ › only when options actually spill past one page.
+    if total > VIS {
+        list_pager(frame, state, r);
+    }
+
+    let cx = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+    let mut y = crate::chrome::after_title(r);
+    for (i, line) in greet_lines.iter().enumerate() {
         frame.label(
-            Rect::new(r.x + 14.0, y, r.w - 28.0, greet_h - 8.0),
-            Z + 4,
-            snap.gossip_text.clone(),
-            12.0,
+            Rect::new(cx, y + i as f32 * GREET_LINE, cw, GREET_LINE - 1.0),
+            state.panel_paint_z + 4,
+            line.clone(),
+            GREET_FONT,
             tokens::TEXT_DIM,
             Align::Left,
         );
-        y += greet_h;
+    }
+    if !greet_lines.is_empty() {
+        y += greet_h + gap;
     }
     if snap.gossip.is_empty() {
         frame.label(
-            Rect::new(r.x + 16.0, y, r.w - 32.0, 24.0),
-            Z + 4,
+            Rect::new(cx, y, cw, 24.0),
+            state.panel_paint_z + 4,
             "（无选项）".to_string(),
             13.0,
             tokens::TEXT_DIM,
@@ -1377,9 +2961,42 @@ fn gossip(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         );
         return;
     }
-    for (i, line) in snap.gossip.iter().skip(off).take(n).enumerate() {
-        let hr = Rect::new(r.x + 12.0, y + i as f32 * 30.0, r.w - 24.0, 26.0);
+    for (i, opt) in snap.gossip.iter().skip(off).take(n).enumerate() {
+        let hr = Rect::new(cx, y + i as f32 * ROW_H, cw, ROW_H - 4.0);
         let hid = HitId(id::GOSSIP_BASE.0 + i as u32);
-        frame.button(hid, hr, Z + 4, line, state.hover == Some(hid));
+        let hover = state.hover == Some(hid);
+        // Classic gossip: pip + text; highlight only on hover (no always-on thin bar).
+        if hover {
+            frame.border_box(hr, state.panel_paint_z + 4, tokens::SLOT, tokens::HOVER);
+        }
+        let pip = Rect::new(
+            hr.x + 4.0,
+            hr.y + (hr.h - ICON) * 0.5,
+            ICON,
+            ICON,
+        );
+        frame.quads.push(crate::quad::Quad {
+            rect: pip,
+            z: state.panel_paint_z + 6,
+            color: [1.0, 1.0, 1.0, 1.0],
+            texture: Some(tokens::gossip_icon(&opt.icon_type)),
+            // GossipFrame pips are full-bleed art (no item-icon border to crop).
+            uv: Some([0.0, 1.0, 0.0, 1.0]),
+            text: None,
+        });
+        let label_r = Rect::new(pip.right() + 8.0, hr.y, hr.right() - pip.right() - 12.0, hr.h);
+        frame.label_outlined(
+            label_r,
+            state.panel_paint_z + 7,
+            opt.label.clone(),
+            13.0,
+            tokens::TEXT,
+            Align::Left,
+        );
+        frame.hits.push(crate::quad::Hit {
+            id: hid,
+            rect: hr,
+            z: state.panel_paint_z + 8,
+        });
     }
 }

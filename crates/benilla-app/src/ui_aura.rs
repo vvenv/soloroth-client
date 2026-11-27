@@ -78,6 +78,23 @@ impl AuraDurations {
     pub(crate) fn expiry(&self, slot: u8, stamp_now: f64, script_now: f64) -> f64 {
         join_duration(self.by_slot.get(&slot), stamp_now, script_now).1
     }
+
+    /// Remaining / total for HUD pie overlay; 0 when permanent or unknown.
+    pub(crate) fn remaining_frac(&self, slot: u8, now: f64) -> f32 {
+        let Some(d) = self.by_slot.get(&slot) else {
+            return 0.0;
+        };
+        if d.total <= 0.0 {
+            return 0.0;
+        }
+        ((d.expires_at - now) / d.total).clamp(0.0, 1.0) as f32
+    }
+
+    /// Whole seconds left for the HUD countdown; `None` when permanent or unstamped.
+    pub(crate) fn remaining_secs(&self, slot: u8, now: f64) -> Option<u32> {
+        let d = self.by_slot.get(&slot)?;
+        Some((d.expires_at - now).max(0.0).floor() as u32)
+    }
 }
 
 /// A record of the player's cache (`0xbc6040`), made by `BuildBuffRecord 0x4e44b0` when its aura
@@ -787,14 +804,30 @@ fn rebuild(
 /// The cache as `GetPlayerBuff` and its family read it. It carries no duration: the timers read
 /// the expiry array through the lent host ([`AuraLive`]), as the reference's reader does at the
 /// call (`0x4e4450`).
-/// Player buff rows for the native unit frame (no timer text).
+/// Player buff rows for the native unit frame (stacks + duration when stamped).
 pub(crate) fn native_player_aura_snaps(
     cache: &PlayerAuraCache,
     spells: &crate::ui_action::Spells,
+    durations: Option<&AuraDurations>,
+    now: f64,
 ) -> Vec<soloroth_ui::snapshot::AuraSnap> {
     player_list(&cache.auras, Some(&spells.catalog), None)
         .into_iter()
-        .map(aura_state_to_snap)
+        .map(|a| {
+            let remaining_frac = durations
+                .map(|d| d.remaining_frac(a.slot, now))
+                .unwrap_or(0.0);
+            let remaining_secs = durations.and_then(|d| d.remaining_secs(a.slot, now));
+            soloroth_ui::snapshot::AuraSnap {
+                icon: a.icon,
+                name: a.name.unwrap_or_default(),
+                helpful: a.helpful,
+                spell_id: a.spell_id,
+                stacks: a.count.max(1),
+                remaining_frac,
+                remaining_secs,
+            }
+        })
         .collect()
 }
 
@@ -815,18 +848,12 @@ pub(crate) fn native_unit_aura_snaps(
                 name: display.map(|d| d.name.clone()).unwrap_or_default(),
                 helpful: a.slot < UNIT_AURA_POSITIVE_SLOTS,
                 spell_id: a.spell_id,
+                stacks: a.stacks.max(1),
+                remaining_frac: 0.0,
+                remaining_secs: None,
             }
         })
         .collect()
-}
-
-fn aura_state_to_snap(a: AuraState) -> soloroth_ui::snapshot::AuraSnap {
-    soloroth_ui::snapshot::AuraSnap {
-        icon: a.icon,
-        name: a.name.unwrap_or_default(),
-        helpful: a.helpful,
-        spell_id: a.spell_id,
-    }
 }
 
 fn player_list(

@@ -41,11 +41,29 @@ pub(crate) fn send_auto_equip(commands: &NetCommands, bag_index: u8, slot: u8, a
     }
 }
 
+/// Outcome of a native bag right-click through [`ScriptItemUse::use_wire_slot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WireUseKind {
+    None,
+    /// Item-target bind (Disenchant / scroll / poison).
+    ItemTarget,
+    /// Whole stack sold to the open vendor.
+    Sold,
+    /// Deposited into the open bank.
+    Banked,
+    /// Equip / use / unwrap / read / …
+    Used,
+    /// Lootable container (clam, lockbox): host must run [`crate::ui_loot::LootSteps::open_item`]
+    /// so the latch arms before `CMSG_OPEN_ITEM` — a cold latch refuses the type-1 answer.
+    Open(crate::ui_loot::OpenItem),
+}
+
 /// What a `UseContainerItem`, `UseInventoryItem` or `ConfirmBindOnUse` call reads and writes.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ScriptItemUse<'w, 's> {
     self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     merchant: Res<'w, crate::ui_merchant::MerchantOpen>,
+    bank: Res<'w, crate::ui_bank::BankOpen>,
     item_text: ResMut<'w, crate::ui_item_text::ItemTextOpen>,
     targeting: crate::spell::cast_target::CastTargeting<'w, 's>,
     // The item use's casts and sends.
@@ -54,6 +72,9 @@ pub(crate) struct ScriptItemUse<'w, 's> {
     gate: crate::ui_bind_confirm::BindGate<'w>,
     /// What the use's requirement gate judges the item by, seated for it with the host out.
     requirements: super::RequirementsLive<'w, 's>,
+    /// Item-target spell bind (Disenchant, enchant scroll, poison): parked confirm + enchant rows.
+    parked: ResMut<'w, crate::spell::targeting::EnchantConfirmItem>,
+    enchants: Option<Res<'w, crate::items::Enchants>>,
 }
 
 impl ScriptItemUse<'_, '_> {
@@ -322,10 +343,14 @@ impl ScriptItemUse<'_, '_> {
         None
     }
 
-    /// Native UI bag click: the same fork as `UseContainerItem` outside bank/repair, addressed by
-    /// wire `(bag_index, slot)` and the instance guid the panel showed. Equippable items
-    /// auto-equip (ammo by entry); everything else goes through [`super::send_item_use`] /
-    /// open / read. Returns whether anything was attempted for the log line.
+    /// Native UI bag right-click: the same fork as `UseContainerItem`, addressed by wire
+    /// `(bag_index, slot)` and the instance guid the panel showed. Bank deposit and vendor
+    /// sell run first (classic order); then equippable items auto-equip (ammo by entry),
+    /// everything else through [`super::send_item_use`] / unwrap / read. A lootable open
+    /// returns [`WireUseKind::Open`] for the host to run through the loot window's
+    /// `OpenItem` (latch + lock + send). While an item-target spell is armed (Disenchant,
+    /// enchant scroll, poison), binds like `PickupContainerItem` instead. Returns which arm
+    /// ran so the native log can say「卖出…」vs「使用…」.
     pub(crate) fn use_wire_slot(
         &mut self,
         script: &mut UiScript,
@@ -333,14 +358,55 @@ impl ScriptItemUse<'_, '_> {
         wire_slot: u8,
         expected_guid: u64,
         on_self: bool,
-    ) -> bool {
+    ) -> WireUseKind {
         if expected_guid == 0 {
-            return false;
+            return WireUseKind::None;
         }
         self.requirements.seat(script);
+        let Some((lua_bag, slot0)) = lua_from_wire(bag_index, wire_slot) else {
+            debug!("ui_items: native use wire {bag_index}/{wire_slot} unmapped");
+            return WireUseKind::None;
+        };
+        let still_there = self.self_q.iter().next().and_then(|store| {
+            slot_guid(&store.0, lua_bag, slot0, &self.ladder.objects)
+        }) == Some(expected_guid)
+            && self.ladder.objects.object(expected_guid).is_some();
+        if !still_there {
+            debug!(
+                "ui_items: native use wire {bag_index}/{wire_slot} no longer holds {expected_guid:#x}"
+            );
+            return WireUseKind::None;
+        }
+        // Armed item-target spell: bind like `PickupContainerItem` (`0x4f9c54`), before sell/use.
+        if self
+            .ladder
+            .ground
+            .wants(crate::spell::targeting::TargetingWants::Item)
+        {
+            let popup = crate::spell::targeting::pick_item(
+                &mut self.ladder,
+                self.enchants.as_deref(),
+                &mut self.parked,
+                benilla_ui::script::ItemPick {
+                    bag: lua_bag,
+                    slot: u32::from(slot0) + 1,
+                    may_cast: true,
+                },
+            );
+            if let Some(popup) = popup {
+                popup.fire(script);
+            }
+            script.set_item_pick_armed(
+                self.ladder
+                    .ground
+                    .wants(crate::spell::targeting::TargetingWants::Item),
+            );
+            script.set_spell_targeting(self.ladder.ground.active());
+            return WireUseKind::ItemTarget;
+        }
         let Self {
-            self_q,
             merchant,
+            bank,
             item_text,
             targeting,
             ladder,
@@ -348,19 +414,14 @@ impl ScriptItemUse<'_, '_> {
             gate,
             ..
         } = self;
-        let Some((lua_bag, slot0)) = lua_from_wire(bag_index, wire_slot) else {
-            debug!("ui_items: native use wire {bag_index}/{wire_slot} unmapped");
-            return false;
-        };
-        let still_there = self_q.iter().next().and_then(|store| {
-            slot_guid(&store.0, lua_bag, slot0, &ladder.objects)
-        }) == Some(expected_guid)
-            && ladder.objects.object(expected_guid).is_some();
-        if !still_there {
-            debug!(
-                "ui_items: native use wire {bag_index}/{wire_slot} no longer holds {expected_guid:#x}"
-            );
-            return false;
+        // Banker open: deposit, as `UseContainerItem`'s bank arm (before vendor).
+        if bank.is_open() {
+            debug!("ui_items: native deposit wire {bag_index}/{wire_slot}");
+            let _ = ladder.commands.0.send(ClientCommand::AutoBankItem {
+                bag: bag_index,
+                slot: wire_slot,
+            });
+            return WireUseKind::Banked;
         }
         // Vendor open: sell the whole stack, as `UseContainerItem`'s sale arm.
         if let Some(vendor) = merchant.vendor {
@@ -370,17 +431,17 @@ impl ScriptItemUse<'_, '_> {
                 item_guid: expected_guid,
                 count: 0,
             });
-            return true;
+            return WireUseKind::Sold;
         }
         let Some(obj) = ladder.objects.object(expected_guid) else {
-            return false;
+            return WireUseKind::None;
         };
         let Some(entry) = obj.object_entry() else {
-            return false;
+            return WireUseKind::None;
         };
         let Some(t) = ladder.items.template(entry, expected_guid, Ask::Read) else {
             debug!("ui_items: native use {expected_guid:#x} — template not ready");
-            return false;
+            return WireUseKind::None;
         };
         let inst_flags = obj.item_flags().unwrap_or(0);
         let item_text_id = obj.item_text_id().unwrap_or(0);
@@ -395,22 +456,34 @@ impl ScriptItemUse<'_, '_> {
             UseFork::Equip => {
                 debug!("ui_items: native autoequip wire {bag_index}/{wire_slot}");
                 send_auto_equip(&ladder.commands, bag_index, wire_slot, ammo);
-                true
+                WireUseKind::Used
             }
-            UseFork::Unwrap | UseFork::Open => {
+            // Gift unwrap: bare `CMSG_OPEN_ITEM` (no loot latch). Lootable open needs the loot
+            // window's `OpenItem` so the latch / lock / auto-loot byte land before the send.
+            UseFork::Unwrap => {
                 debug!(
-                    "ui_items: native open/unwrap {expected_guid:#x} wire {bag_index}/{wire_slot}"
+                    "ui_items: native unwrap {expected_guid:#x} wire {bag_index}/{wire_slot}"
                 );
                 let _ = ladder.commands.0.send(ClientCommand::OpenItem {
                     bag_index,
                     slot: wire_slot,
                 });
-                true
+                WireUseKind::Used
+            }
+            UseFork::Open => {
+                debug!(
+                    "ui_items: native open {expected_guid:#x} wire {bag_index}/{wire_slot}"
+                );
+                WireUseKind::Open(crate::ui_loot::OpenItem {
+                    guid: expected_guid,
+                    bag_index,
+                    slot: wire_slot,
+                })
             }
             UseFork::WrapPaper => {
                 // Needs a cursor arm the native UI does not seat yet.
                 debug!("ui_items: native wrap paper {expected_guid:#x} — skipped (no cursor)");
-                false
+                WireUseKind::None
             }
             UseFork::Read => {
                 if item_text.read_pages(expected_guid) {
@@ -418,7 +491,7 @@ impl ScriptItemUse<'_, '_> {
                 } else {
                     debug!("ui_items: native read book {expected_guid:#x} (page {page_text})");
                 }
-                true
+                WireUseKind::Used
             }
             UseFork::Letter => {
                 if item_text.read_letter(expected_guid, item_text_id) {
@@ -428,13 +501,13 @@ impl ScriptItemUse<'_, '_> {
                         "ui_items: native read letter {expected_guid:#x} (text {item_text_id})"
                     );
                 }
-                true
+                WireUseKind::Used
             }
             UseFork::Quest | UseFork::Plain => {
                 debug!(
                     "ui_items: native use wire {bag_index}/{wire_slot} fork={fork:?}"
                 );
-                super::send_item_use(
+                if super::send_item_use(
                     super::ItemUse {
                         guid: Some(expected_guid),
                         start_quest: if fork == UseFork::Quest {
@@ -456,9 +529,53 @@ impl ScriptItemUse<'_, '_> {
                     gate,
                     false,
                     ui_errors,
-                )
+                ) {
+                    WireUseKind::Used
+                } else {
+                    WireUseKind::None
+                }
             }
         }
+    }
+
+    /// Native paper-doll click while an item-target spell is armed: bind like
+    /// `PickupInventoryItem` (`0x4c76df`). `wire_slot` is 0-based (equip 0..=18). Returns whether
+    /// targeting took the click.
+    pub(crate) fn pick_inventory_wire(
+        &mut self,
+        script: &mut UiScript,
+        wire_slot: u8,
+    ) -> bool {
+        if !self
+            .ladder
+            .ground
+            .wants(crate::spell::targeting::TargetingWants::Item)
+        {
+            return false;
+        }
+        if wire_slot >= 19 {
+            return false;
+        }
+        let popup = crate::spell::targeting::pick_item(
+            &mut self.ladder,
+            self.enchants.as_deref(),
+            &mut self.parked,
+            benilla_ui::script::ItemPick {
+                bag: EQUIPMENT_BAG,
+                slot: u32::from(wire_slot) + 1,
+                may_cast: true,
+            },
+        );
+        if let Some(popup) = popup {
+            popup.fire(script);
+        }
+        script.set_item_pick_armed(
+            self.ladder
+                .ground
+                .wants(crate::spell::targeting::TargetingWants::Item),
+        );
+        script.set_spell_targeting(self.ladder.ground.active());
+        true
     }
 
     /// `ConfirmBindOnUse()` (`0x48d770`): the pending use re-issued through the cast ladder with
@@ -663,10 +780,9 @@ mod tests {
         open_the_clam_with(false, |_| {})
     }
 
-    /// [`open_the_clam`] with Shift held as `shift` says, after `setup`.
-    fn open_the_clam_with(
+    /// Seat a lootable clam in backpack slot 1; no click yet.
+    fn seat_the_clam(
         shift: bool,
-        setup: impl FnOnce(&mut App),
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
@@ -697,6 +813,7 @@ mod tests {
             .add_message::<crate::player::StandStateRequest>()
             .init_resource::<crate::ui_tradeskill::TradeSkillOpens>()
             .init_resource::<crate::spell::targeting::SpellTargeting>()
+            .init_resource::<crate::spell::targeting::EnchantConfirmItem>()
             .init_resource::<crate::spell::HeldForPick>()
             .init_resource::<Items>()
             .init_resource::<crate::net::GuidIndex>()
@@ -732,6 +849,15 @@ mod tests {
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
             .set_modifiers(shift, false, false);
+        (app, rx)
+    }
+
+    /// [`open_the_clam`] with Shift held as `shift` says, after `setup`.
+    fn open_the_clam_with(
+        shift: bool,
+        setup: impl FnOnce(&mut App),
+    ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
+        let (mut app, rx) = seat_the_clam(shift);
         setup(&mut app);
         app.world_mut()
             .non_send_resource_mut::<UiScript>()
@@ -819,6 +945,47 @@ mod tests {
                 .non_send_resource::<UiScript>()
                 .item_locked(CLAM),
             "the slot greys at the click"
+        );
+    }
+
+    /// Native bag right-click on a lootable clam: same latch/send as Lua `UseContainerItem`,
+    /// through [`WireUseKind::Open`] → [`LootSteps::open_item_native`] (not a bare send).
+    #[test]
+    fn native_open_arms_the_loot_latch_like_lua() {
+        use bevy::ecs::system::{ParamSet, RunSystemOnce};
+        let (mut app, rx) = seat_the_clam(false);
+        app.world_mut()
+            .run_system_once(
+                |mut script: NonSendMut<UiScript>,
+                 mut set: ParamSet<(ScriptItemUse, crate::ui_loot::LootSteps)>| {
+                    let kind = set.p0().use_wire_slot(&mut script, 255, 23, CLAM, true);
+                    let WireUseKind::Open(open) = kind else {
+                        panic!("native open must hand the loot window the item, got {kind:?}");
+                    };
+                    set.p1().open_item_native(&mut script, open);
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                rx.try_recv(),
+                Ok(ClientCommand::OpenItem {
+                    bag_index: 255,
+                    slot: 23
+                })
+            ),
+            "open_item_native ships CMSG_OPEN_ITEM"
+        );
+        assert_eq!(
+            app.world().resource::<crate::ui_loot::LootLatch>().0,
+            Some(CLAM),
+            "latch armed so the type-1 answer is admitted"
+        );
+        assert!(
+            app.world()
+                .non_send_resource::<UiScript>()
+                .item_locked(CLAM),
+            "slot greys at the click"
         );
     }
 

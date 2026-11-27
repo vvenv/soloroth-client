@@ -163,19 +163,9 @@ impl ObjectFields {
     pub fn player_inv_slot(&self, i: u8) -> Option<u64> {
         (i < 23).then(|| self.get_guid(FIELD_PLAYER_INV_SLOT_HEAD + 2 * u16::from(i)))?
     }
-    /// Backpack guid `i`. The first 16 are `PLAYER_FIELD_PACK_SLOT_1 + 2i`.
-    /// Deviation: the backpack is 32 slots. 1.12's pack block is 16 guids, and the
-    /// keyring block is 32 guids of which the server only fills the first 16, so
-    /// slots 16..31 are keyring indices 16..31 (wire slots 97..112). The field
-    /// layout does not move.
+    /// Backpack guid `i` (`PLAYER_FIELD_PACK_SLOT_1 + 2i`, 16 slots).
     pub fn player_pack_slot(&self, i: u8) -> Option<u64> {
-        if i < 16 {
-            self.get_guid(FIELD_PLAYER_PACK_SLOT_1 + 2 * u16::from(i))
-        } else if i < 32 {
-            self.player_keyring_slot(i)
-        } else {
-            None
-        }
+        (i < 16).then(|| self.get_guid(FIELD_PLAYER_PACK_SLOT_1 + 2 * u16::from(i)))?
     }
     /// `PLAYER_FIELD_BANK_SLOT_1 + 2i`: our bank's 24 item guids.
     pub fn player_bank_slot(&self, i: u8) -> Option<u64> {
@@ -309,9 +299,13 @@ impl ObjectFields {
     pub fn player_parry_percentage(&self) -> Option<f32> {
         self.get_f32(FIELD_PLAYER_PARRY_PERCENTAGE)
     }
-    /// `PLAYER_CRIT_PERCENTAGE`: melee crit chance, already a percent; ranged is the next field.
+    /// `PLAYER_CRIT_PERCENTAGE`: melee crit chance, already a percent.
     pub fn player_crit_percentage(&self) -> Option<f32> {
         self.get_f32(FIELD_PLAYER_CRIT_PERCENTAGE)
+    }
+    /// `PLAYER_RANGED_CRIT_PERCENTAGE`: ranged crit chance, already a percent.
+    pub fn player_ranged_crit_percentage(&self) -> Option<f32> {
+        self.get_f32(FIELD_PLAYER_RANGED_CRIT_PERCENTAGE)
     }
     /// `PLAYER_FIELD_POSSTAT0 + i`: stat `i`'s positive buff total from gear, enchants and
     /// auras; an int on the wire, narrowed from the server's float (`BuildValuesUpdate`).

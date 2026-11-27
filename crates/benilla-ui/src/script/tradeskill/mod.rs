@@ -489,6 +489,20 @@ impl super::UiScript {
         self.model_mut().trade_skill_repeat_count = count;
     }
 
+    /// `0x4fd770`: arm Create All / multi-count for `spell_id` and signal
+    /// `UPDATE_TRADESKILL_RECAST`. Count ≤ 1 leaves any prior arm alone (same as `DoTradeSkill`
+    /// of one). Native craft clicks use this; Lua arms inside the verb.
+    pub fn arm_trade_skill_repeat(&mut self, spell_id: u32, count: u32) {
+        if count <= 1 || spell_id == 0 {
+            return;
+        }
+        super::tick::verb(&self.lua, |model| {
+            model.trade_skill_repeat_spell = spell_id;
+            model.trade_skill_repeat_count = count;
+            model.raise("UPDATE_TRADESKILL_RECAST", Vec::new());
+        });
+    }
+
     /// The armed repeat as `(spell, count)`, the reference's `0xbde05c` and `0xbde060`.
     pub fn trade_skill_repeat(&self) -> (u32, u32) {
         let model = self.model_ref();

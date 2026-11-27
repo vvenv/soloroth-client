@@ -8,7 +8,9 @@ use bevy::window::PrimaryWindow;
 
 use benilla_ui::script::{ClickPress, KeyWalk, PointerTarget, UiScript, WheelWalk};
 
-use super::{PlayerUiClickConsumed, PlayerUiHover, PlayerUiPressConsumed, UiKeyboardCapture};
+use super::{
+    NativeUiHits, PlayerUiClickConsumed, PlayerUiHover, PlayerUiPressConsumed, UiKeyboardCapture,
+};
 use crate::textinput::{self, keymap, HostClipboard};
 
 /// The pointer-side state [`feed_ui_input`] reads and writes. The world pick reads last frame's
@@ -19,6 +21,8 @@ pub(super) struct PointerFeed<'w> {
     hover: ResMut<'w, PlayerUiHover>,
     click_consumed: ResMut<'w, PlayerUiClickConsumed>,
     press_consumed: ResMut<'w, PlayerUiPressConsumed>,
+    /// Last paint's soloroth-ui hits; gates world select when native UI is on.
+    native_hits: Res<'w, NativeUiHits>,
     hovered: Res<'w, crate::target::Hovered>,
     hovered_object: Res<'w, crate::target::HoveredObject>,
     occlusion: Res<'w, crate::target::PickOcclusion>,
@@ -44,6 +48,15 @@ impl PointerFeed<'_> {
             WorldPick::Nothing
         }
     }
+}
+
+/// Native (soloroth-ui) hit under a window-space point, when native UI is enabled.
+fn native_hit_at(hits: &NativeUiHits, at: Option<Vec2>) -> Option<u32> {
+    if !crate::run_mode::native_ui() {
+        return None;
+    }
+    let at = at?;
+    soloroth_ui::input::hit_test(&hits.0, at.x, at.y).map(|id| id.0)
 }
 
 /// The buttons the pointer feed hands the UI, by the names its handlers read (`arg1` of `OnClick`,
@@ -219,8 +232,14 @@ pub(super) fn feed_ui_input(
     mut host: crate::script_calls::InputHost,
     mut world_frame: crate::bindings::WorldFrameBindings,
     mut walk: ResMut<RecordWalk>,
+    // Soloroth-ui chat / search boxes: focus lives outside FrameXML EditBoxes, but the binding
+    // walk still needs the typing gate before MOVEFORWARD etc. latch (native_keys runs later).
+    // ResMut so a wheel over the message log can scroll without zooming the camera.
+    mut native: Option<ResMut<crate::native_ui::NativeState>>,
 ) {
     let (keys, capture, clipboard) = (&kbd.0, &mut kbd.1, &mut kbd.2);
+    let native_typing = crate::run_mode::native_ui()
+        && native.as_ref().is_some_and(|s| s.0.text_focused());
     // The frame's first run: what the frame's records write starts clear.
     let first = !std::mem::replace(&mut walk.begun, true);
     let in_world = state
@@ -236,6 +255,7 @@ pub(super) fn feed_ui_input(
     // field still reaches the game.
     let egui_keyboard = pointer.egui_keyboard.0;
     let egui_pointer = pointer.egui_pointer.as_ref().is_some_and(|e| e.0);
+    let native_hits = &pointer.native_hits;
     let (hover, click_consumed, press_consumed) = (
         &mut pointer.hover,
         &mut pointer.click_consumed,
@@ -256,19 +276,38 @@ pub(super) fn feed_ui_input(
         (Some(script), Some(window)) => (script, window),
         (script, _) => {
             // No VM or no window: no walk, and the world frame's binding meets every record, the VM's
-            // bodies running when there is one.
-            capture.typing = false;
+            // bodies running when there is one. Native text focus still gates movement binds.
+            capture.typing = native_typing;
             capture.arrows_fall_through = false;
             if in_world {
-                let over_ui = hover.0.is_some() || egui_pointer;
                 let mut legs = |mut s: Option<&mut UiScript>| {
                     for r in records.iter().skip(start) {
                         // No sweep: every notch is the world's, unless the dev overlay holds the
-                        // pointer.
-                        if matches!(r.record, super::Record::Wheel { .. }) && egui_pointer {
-                            continue;
+                        // pointer — or the native message log owns it.
+                        if let super::Record::Wheel { up } = r.record {
+                            if egui_pointer {
+                                continue;
+                            }
+                            let hit = native_hit_at(native_hits, r.at);
+                            let native_wheel = crate::run_mode::native_ui()
+                                && native.as_mut().is_some_and(|st| {
+                                    r.at.is_some_and(|at| {
+                                        soloroth_ui::input::try_native_wheel(
+                                            &mut st.0, hit, at.x, at.y, up,
+                                        )
+                                    })
+                                });
+                            if native_wheel {
+                                continue;
+                            }
                         }
-                        let verdict = crate::bindings::KeyVerdict::default();
+                        let over_ui = hover.0.is_some()
+                            || egui_pointer
+                            || native_hit_at(native_hits, r.at).is_some();
+                        let verdict = crate::bindings::KeyVerdict {
+                            typing: native_typing,
+                            ..Default::default()
+                        };
                         world_frame_leg(
                             &mut world_frame,
                             s.as_deref_mut(),
@@ -320,13 +359,20 @@ pub(super) fn feed_ui_input(
         // The point the hover was last walked at this pass: a move to it again is ignored, as
         // `0x7660d0` ignores a move to the stored position.
         let walked = &mut walk.walked;
-        let mut move_to = |script: &mut UiScript, hover: &mut PlayerUiHover, at: Vec2| {
-            if *walked != Some(at) {
-                *walked = Some(at);
-                hover.0 = hover_walk(script, at);
-            }
-        };
-        capture.typing = script.has_keyboard_focus() || egui_keyboard;
+        let mut move_to =
+            |script: &mut UiScript, hover: &mut PlayerUiHover, at_ui: Vec2, at_win: Option<Vec2>| {
+                if *walked != Some(at_ui) {
+                    *walked = Some(at_ui);
+                    // World: FrameXML first, native fills gaps. Glue + native UI: prefer
+                    // soloroth-ui (CharacterSelect may still cover the screen for hit-test).
+                    hover.0 = if !in_world && crate::run_mode::native_ui() {
+                        native_hit_at(native_hits, at_win).or_else(|| hover_walk(script, at_ui))
+                    } else {
+                        hover_walk(script, at_ui).or_else(|| native_hit_at(native_hits, at_win))
+                    };
+                }
+            };
+        capture.typing = script.has_keyboard_focus() || egui_keyboard || native_typing;
         for (i, r) in records.iter().enumerate().skip(start) {
             // A right press the walk stopped ahead of the binding of goes on at the binding, its
             // interface's walk done.
@@ -340,20 +386,21 @@ pub(super) fn feed_ui_input(
             script.set_modifiers(mods.shift, mods.ctrl, mods.alt);
             script.set_alt_down(mods.alt);
             let at = ui_point(r.at);
+            let native_over = native_hit_at(native_hits, r.at).is_some();
             // The cursor an arm the record's walk or binding makes picks at: the last mouse event's
             // (`[frame+0xa0]+0x1118`, `0x481f1d`), the record's own.
             script.set_click_press(click_press(r, false));
             // The hover the record meets is the cursor's when it was queued: the moves before it
             // are records of their own (category 0xc, `0x7660d0`). In relative mode there are none.
             if let Some(at) = at.filter(|_| !relative) {
-                move_to(script, hover, at);
+                move_to(script, hover, at, r.at);
             }
             let mut verdict = crate::bindings::KeyVerdict::default();
             // The world frame's binding leg, unless the record's walk ran it.
             let mut leg = true;
             // Whose the record's press is: a hovered frame's, the interface's when it consumed the
-            // press, the dev overlay's, else the world frame's, whose binding runs.
-            let mut over_ui = hover.0.is_some() || egui_pointer;
+            // press, the native UI's, the dev overlay's, else the world frame's, whose binding runs.
+            let mut over_ui = hover.0.is_some() || egui_pointer || native_over;
             // Where a release went, which picks its binding's up-half; a press's is `over_ui`.
             let mut released_to = PointerTarget::Nothing;
             match &r.record {
@@ -381,28 +428,49 @@ pub(super) fn feed_ui_input(
                         // and in freelook with none held to the world frame (`0x492bd9`); a
                         // release to the capture, or the world frame in freelook (`0x492be5`).
                         let target = script.mouse_button_to(at.x, at.y, name, down);
-                        let took = target == PointerTarget::Ui;
+                        let took = target == PointerTarget::Ui || native_over;
                         if down {
                             press_consumed.0 |= took;
                             over_ui = took || egui_pointer;
+                            // Eat select-arm so a native action-bar click cannot deselect.
+                            if native_over {
+                                click_consumed.0 = true;
+                            }
                         } else {
-                            released_to = target;
+                            released_to = if native_over {
+                                PointerTarget::Ui
+                            } else {
+                                target
+                            };
                         }
                     } else if *button == MouseButton::Right && *state == ButtonState::Pressed {
                         // No point to walk at: the world input hook still runs ahead of the world
                         // frame (`0x492b50`).
-                        let took = script.hook_right_press();
+                        let took = script.hook_right_press() || native_over;
                         press_consumed.0 |= took;
                         over_ui |= took;
+                        if native_over {
+                            click_consumed.0 = true;
+                        }
                     }
                 }
                 // The walk above was the move's handler.
                 super::Record::Move => {}
                 super::Record::Wheel { up } => {
+                    let hit = native_hit_at(native_hits, r.at);
+                    let native_wheel = crate::run_mode::native_ui()
+                        && native.as_mut().is_some_and(|st| {
+                            r.at.is_some_and(|at| {
+                                soloroth_ui::input::try_native_wheel(
+                                    &mut st.0, hit, at.x, at.y, *up,
+                                )
+                            })
+                        });
                     let mut slot = WorldSlot {
                         frame: &mut world_frame,
                         mods,
-                        live: in_world && !egui_pointer,
+                        // Message log / talent tree / paged panels own the notch — no camera zoom.
+                        live: in_world && !egui_pointer && !native_wheel,
                     };
                     script.set_click_press(click_press(r, click_consumed.0));
                     feed_wheel(script, at, *up, &mut slot);
@@ -413,8 +481,10 @@ pub(super) fn feed_ui_input(
                 super::Record::Key(ev) => {
                     // ── Keyboard capture gate ── read after the records before it (a click may
                     // have just focused a box) and before this key (an Escape that clears focus
-                    // still counts as captured).
-                    capture.typing = script.has_keyboard_focus() || egui_keyboard;
+                    // still counts as captured). Native chat/search focus is OR'd in: soloroth-ui
+                    // has no FrameXML EditBox, and this gate must run before MOVEFORWARD latches.
+                    capture.typing =
+                        script.has_keyboard_focus() || egui_keyboard || native_typing;
                     // ── The alt-arrow exemption ── An EditBox in alt-arrow mode (`ignoreArrows`,
                     // set on the chat box at `ChatFrame.xml:21`) passes the arrows on unless ALT
                     // is held: its handler returns 0 at `0x77b1c4` and the binding runs at
@@ -497,7 +567,7 @@ pub(super) fn feed_ui_input(
         // keyboard's owner as they leave it, which the frame's later readers take.
         script.set_modifiers(plane.shift, plane.ctrl, plane.alt);
         script.set_alt_down(plane.alt);
-        capture.typing = script.has_keyboard_focus() || egui_keyboard;
+        capture.typing = script.has_keyboard_focus() || egui_keyboard || native_typing;
         capture.arrows_fall_through =
             !plane.alt && script.editbox_alt_arrow_mode() && !egui_keyboard;
         // ── The hover after the frame's records ── at the window's cursor, so a frame that moved
@@ -507,7 +577,7 @@ pub(super) fn feed_ui_input(
         let looking = relative || script.freelook_now().unwrap_or(false);
         match end {
             _ if looking => {}
-            Some(end) => move_to(script, hover, end),
+            Some(end) => move_to(script, hover, end, window.cursor_position()),
             None if !synthetic => {
                 if hover.0.take().is_some() {
                     script.pointer_left_hover();

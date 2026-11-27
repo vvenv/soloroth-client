@@ -1,4 +1,4 @@
-//! Persist items-panel favourites / recent / count into `benilla-config/items-ui.txt`.
+//! Persist items-panel favourites / recent into `benilla-config/items-ui.txt`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -9,7 +9,6 @@ use crate::config_dir;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct ItemsPrefs {
-    pub count: u32,
     pub usable: bool,
     pub fav: Vec<u32>,
     pub recent: Vec<u32>,
@@ -17,9 +16,6 @@ pub(super) struct ItemsPrefs {
 
 impl ItemsPrefs {
     pub(super) fn apply(self, state: &mut UiState) {
-        if self.count >= 1 {
-            state.item_count = self.count;
-        }
         state.item_usable = self.usable;
         if !self.fav.is_empty() {
             state.item_fav = self.fav;
@@ -31,7 +27,6 @@ impl ItemsPrefs {
 
     pub(super) fn from_state(state: &UiState) -> Self {
         Self {
-            count: state.item_count.max(1),
             usable: state.item_usable,
             fav: state.item_fav.clone(),
             recent: state.item_recent.clone(),
@@ -62,7 +57,6 @@ pub(super) fn load() -> ItemsPrefs {
         }
     }
     ItemsPrefs {
-        count: 1,
         usable: true,
         ..Default::default()
     }
@@ -73,7 +67,6 @@ pub(super) fn save(prefs: &ItemsPrefs) {
         return;
     };
     let mut out = String::new();
-    out.push_str(&format!("count={}\n", prefs.count.max(1)));
     out.push_str(&format!("usable={}\n", if prefs.usable { 1 } else { 0 }));
     out.push_str("fav=");
     out.push_str(
@@ -100,7 +93,6 @@ pub(super) fn save(prefs: &ItemsPrefs) {
 
 fn parse_prefs(text: &str) -> ItemsPrefs {
     let mut prefs = ItemsPrefs {
-        count: 1,
         usable: true,
         ..Default::default()
     };
@@ -109,7 +101,7 @@ fn parse_prefs(text: &str) -> ItemsPrefs {
             continue;
         };
         match k.trim() {
-            "count" => prefs.count = v.trim().parse().unwrap_or(1).max(1),
+            // Legacy `count=` from the qty stepper is ignored (always add 1).
             "usable" => prefs.usable = v.trim() != "0",
             "fav" => prefs.fav = parse_list(v),
             "recent" => prefs.recent = parse_list(v),
@@ -129,29 +121,15 @@ fn parse_list(v: &str) -> Vec<u32> {
 /// Best-effort read of `ItemsDB = { … }` from the old addon.
 fn parse_items_lua(text: &str) -> ItemsPrefs {
     let mut prefs = ItemsPrefs {
-        count: 1,
         usable: true,
         ..Default::default()
     };
-    if let Some(v) = lua_num(text, "count") {
-        prefs.count = v.max(1);
-    }
     if text.contains("[\"usable\"] = false") || text.contains("[\"usable\"]=false") {
         prefs.usable = false;
     }
     prefs.fav = lua_array(text, "fav");
     prefs.recent = lua_array(text, "recent");
     prefs
-}
-
-fn lua_num(text: &str, key: &str) -> Option<u32> {
-    let needle = format!("[\"{key}\"]");
-    let i = text.find(&needle)?;
-    let after = &text[i + needle.len()..];
-    let eq = after.find('=')?;
-    let rest = after[eq + 1..].trim_start();
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
 }
 
 fn lua_array(text: &str, key: &str) -> Vec<u32> {

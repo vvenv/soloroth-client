@@ -175,10 +175,14 @@ fn on_money_notify(
     In(ev): In<SessionEvent>,
     mut vm: crate::script_calls::HostedVm,
     chat: Res<crate::ui_chat::ChatLog>,
+    mut fx: Option<ResMut<super::LootFxTee>>,
 ) {
     if let SessionEvent::LootMoneyNotify { amount } = ev {
         debug!("net: loot money {amount}");
         loot_money_notify(amount, &mut vm, &chat);
+        if let Some(fx) = fx.as_mut() {
+            fx.push_money(amount);
+        }
     }
 }
 

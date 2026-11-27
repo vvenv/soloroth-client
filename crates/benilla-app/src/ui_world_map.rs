@@ -47,6 +47,20 @@ impl WorldMapUiData {
     pub(crate) fn continent_map_id(&self, index: usize) -> Option<u32> {
         self.continents.get(index).map(|c| c.map_id)
     }
+
+    /// Native world-map open target: 0-based `(continent, zone)`.
+    /// `zone` is `None` for the continent overview (resolver zone 0).
+    /// `None` when the player is off the continent catalog (instance / unknown) — open Azeroth.
+    pub(crate) fn player_map_focus(
+        &self,
+        map_id: u32,
+        top_zone: Option<u32>,
+    ) -> Option<(usize, Option<usize>)> {
+        let (c, z) = resolve_player_selection(self, map_id, top_zone).zone?;
+        let continent = (c as usize).saturating_sub(1);
+        let zone = (z > 0).then_some((z as usize).saturating_sub(1));
+        Some((continent, zone))
+    }
 }
 
 #[derive(Clone)]

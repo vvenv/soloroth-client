@@ -67,6 +67,7 @@ fn an_item_received_line_reads_the_installs_strings() {
         },
         &|_| None,
         &|_, _| {},
+        None,
     );
     assert!(left.is_empty());
     let link = "|cffffffff|Hitem:2589:0:0:0|h[Linen Cloth]|h|r";
@@ -107,6 +108,7 @@ fn drain(script: &mut UiScript, batch: Vec<PendingReceive>) -> Vec<String> {
         },
         &owner,
         &|_, _| {},
+        None,
     );
     chat.pending_lines()
 }

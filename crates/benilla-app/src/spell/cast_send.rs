@@ -3302,6 +3302,7 @@ mod tests {
             crate::creature_anim::Casting {
                 spell_id: MOUNT,
                 until: None,
+                duration_ms: 0,
             },
         ));
 

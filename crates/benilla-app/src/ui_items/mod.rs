@@ -41,24 +41,18 @@ pub(crate) use equip_error::{equip_error_key, inventory_result_key, EquipError, 
 pub(crate) use bags::eval_with_bags;
 pub(crate) use bags::{BagLive, BagReads};
 pub(crate) use calls::{EquipEnd, ItemSteps};
-pub(crate) use drain::{send_auto_equip, ScriptItemUse};
+pub(crate) use drain::{send_auto_equip, ScriptItemUse, WireUseKind};
 pub(crate) use feed::ItemViewLive;
 use feed::{feed_item_stats, feed_random_properties};
 pub(crate) use requirements::RequirementsLive;
 pub(crate) use sets::ItemSetLive;
 
-/// The backpack's capacity. Deviation: 32, twice 1.12's 16. Slots past 16 are the
-/// unused half of the keyring update block (wire 97..112); see `player_pack_slot`.
-pub(super) const PACK_SLOTS: u8 = 32;
+/// The backpack's capacity (1.12: 16). Bank is available anytime, so no extra half.
+pub(super) const PACK_SLOTS: u8 = 16;
 
-/// Wire player-slot of backpack index `i` (0-based). The first 16 are 23..38.
-/// Deviation: the rest are 97..112, `KEYRING_SLOT_FIRST + i`.
+/// Wire player-slot of backpack index `i` (0-based): 23..38.
 pub(super) fn pack_wire_slot(i: u8) -> u8 {
-    if i < 16 {
-        SLOT_PACK_FIRST + i
-    } else {
-        KEYRING_SLOT_FIRST + i
-    }
+    SLOT_PACK_FIRST + i
 }
 
 /// Worn equipment, `INV_SLOT` 0..18 (head through tabard): the first region of the walker
@@ -76,7 +70,7 @@ pub(super) const BANK_SLOT_FIRST: u8 = 39;
 /// slot number is its wire bag byte.
 pub(crate) const BANK_BAG_SLOT_FIRST: u8 = 63;
 /// Bank bag count (live-API bag ids [`BANK_BAG_ID_FIRST`]..=10).
-pub(super) const BANK_BAGS: u8 = 6;
+pub(crate) const BANK_BAGS: u8 = 6;
 /// `BANK_CONTAINER` (`BankFrame.lua:1`).
 pub(crate) const BANK_CONTAINER: i64 = -1;
 /// Bank bags are containers 5..=10 (`NUM_BAG_SLOTS + 1..`).
@@ -998,7 +992,7 @@ pub(super) const ITEM_CLASS_PROJECTILE: u32 = 6;
 /// leg below; it has no dual-wield input. `INVTYPE_WEAPON` offers both hands here, where vmangos
 /// offers the off hand only to a dual wielder and refuses the equip otherwise
 /// (`EQUIP_ERR_CANT_DUAL_WIELD`, `Player.cpp:9915`).
-pub(super) fn find_equip_slot(inventory_type: u32, has_relic_slot: bool) -> Vec<u8> {
+pub(crate) fn find_equip_slot(inventory_type: u32, has_relic_slot: bool) -> Vec<u8> {
     // Live-API ids: wire `EQUIPMENT_SLOT_*` + 1. `AmmoSlot` is 0 (`GetInventorySlotInfo`), loaded
     // by entry with `CMSG_SET_AMMO`.
     const AMMO: u8 = 0;
@@ -1518,13 +1512,10 @@ mod tests {
             wire_pos(0, 1).map(|(b, _)| b),
             wire_pos(EQUIPMENT_BAG, 1).map(|(b, _)| b)
         );
-        // Backpack slots 1..16 are player slots 23..38. Slots 17..32 are 97..112,
-        // the unused half of the keyring update block.
+        // Backpack slots 1..16 are player slots 23..38.
         assert_eq!(wire_pos(0, 1), Some((255, 23)));
         assert_eq!(wire_pos(0, 16), Some((255, 38)));
-        assert_eq!(wire_pos(0, 17), Some((255, 97)));
-        assert_eq!(wire_pos(0, 32), Some((255, 112)));
-        assert_eq!(wire_pos(0, 33), None);
+        assert_eq!(wire_pos(0, 17), None);
     }
 
     #[test]

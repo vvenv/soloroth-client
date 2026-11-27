@@ -47,10 +47,8 @@ const BIND_CONFIRM_MIN_QUALITY: u32 = 2;
 /// The coin row's quality, 0, so its text is grey: `0x4c23a0`'s coin guard returns 0 at
 /// `0x4c23de`, and `LootFrame_Update` has no coin case (`LootFrame.lua:81-85`).
 const COIN_QUALITY: u32 = 0;
-/// The slots `OnItemPush` treats as the keyring (`0x491bc3`/`0x491bc8`, 0x51..=0x70): the
-/// descriptor's full 32 positions, wider than the 16 vmangos uses from `KEYRING_SLOT_START` 81.
-/// Deviation: 97..=112 are backpack slots 17..=32, so only 81..=96 name the keyring. A push
-/// into the extra half must say bag 0, or the open backpack is not the window that hears it.
+/// The slots `OnItemPush` treats as the keyring (`0x491bc3`/`0x491bc8`, 0x51..=0x70):
+/// vmangos addressable keyring seats 81..=96.
 const PUSH_KEYRING_SLOTS: std::ops::RangeInclusive<u32> = 81..=96;
 
 /// A push, on the lane at its packet or waiting on its item template. `OnItemPush 0x491a60` defers
@@ -132,6 +130,8 @@ enum LootAction {
 pub(crate) struct NativeLootFace {
     pub name: String,
     pub icon: Option<String>,
+    /// Item template entry (0 for coin rows); native hover tips read this via `ItemRow::spell_id`.
+    pub entry: u32,
     #[allow(dead_code)] // kept for richer loot rows later
     pub money: bool,
     #[allow(dead_code)]
@@ -150,7 +150,8 @@ pub(crate) enum NativeLootTake {
     },
 }
 
-fn native_copper_label(copper: u32) -> String {
+/// Copper → compact「金/银/铜」text for the native HUD message log.
+pub(crate) fn native_copper_label(copper: u32) -> String {
     let g = copper / 10000;
     let s = (copper / 100) % 100;
     let c = copper % 100;
@@ -162,6 +163,20 @@ fn native_copper_label(copper: u32) -> String {
         (_, _, 0) => format!("{g}金{s}银"),
         (_, 0, _) => format!("{g}金{c}铜"),
         _ => format!("{g}金{s}银{c}铜"),
+    }
+}
+
+#[cfg(test)]
+mod copper_label_tests {
+    use super::native_copper_label;
+
+    #[test]
+    fn sell_log_line_uses_compact_money() {
+        // 「卖出 亚麻布，得到 1银25铜」
+        let line = format!("卖出 {}，得到 {}", "亚麻布", native_copper_label(125));
+        assert_eq!(line, "卖出 亚麻布，得到 1银25铜");
+        assert_eq!(native_copper_label(10_000), "1金");
+        assert_eq!(native_copper_label(0), "0铜");
     }
 }
 
@@ -415,6 +430,9 @@ pub(crate) struct LootState {
     /// session: its release and latch went at that packet, its signals are queued behind
     /// ([`LootState::take_queued_close`]).
     closed_since: Option<u64>,
+    /// Soloroth native: hide the loot list for this session (auto-loot / sweep path).
+    /// Shift-open clears it so the player can pick manually.
+    native_hide_panel: bool,
 }
 
 impl LootState {
@@ -897,6 +915,11 @@ impl LootState {
         self.window.source
     }
 
+    /// Whether the native HUD should omit the loot list for this session.
+    pub(crate) fn native_hide_panel(&self) -> bool {
+        self.native_hide_panel
+    }
+
     /// Row waiting on a native / StaticPopup bind confirm (1-based display row).
     pub(crate) fn pending_bind_confirm(&self) -> Option<u32> {
         self.pending_bind_confirm
@@ -927,6 +950,7 @@ impl LootState {
                     out.push(NativeLootFace {
                         name: native_copper_label(copper),
                         icon: Some(coin_icon(copper).to_string()),
+                        entry: 0,
                         money: true,
                         wire_slot: 0,
                     });
@@ -947,6 +971,7 @@ impl LootState {
                     out.push(NativeLootFace {
                         name,
                         icon,
+                        entry: item_id,
                         money: false,
                         wire_slot,
                     });
@@ -1084,10 +1109,46 @@ pub(crate) struct LootConfig {
 impl Default for LootConfig {
     fn default() -> Self {
         Self {
-            // Off leaves 1.12's shift-click as the only auto-loot.
-            auto_loot: false,
+            // Soloroth product default on (GUIDE); 1.12 only auto-looted on Shift.
+            auto_loot: true,
             // The reference's registered `"1"`.
             show_loot_spam: true,
+        }
+    }
+}
+
+/// One item / coin that landed in bags — native UI drains this into the fly-to-bag animation.
+#[derive(Clone, Debug)]
+pub(crate) struct LootFxEvent {
+    pub icon: String,
+    pub quality: u8,
+}
+
+/// Tee of [`LootFxEvent`]s for the Soloroth native HUD (empty when stock FrameXML owns loot FX).
+#[derive(Resource, Default)]
+pub(crate) struct LootFxTee(pub std::collections::VecDeque<LootFxEvent>);
+
+impl LootFxTee {
+    pub(crate) fn push_item(&mut self, icon: impl Into<String>, quality: u32) {
+        self.0.push_back(LootFxEvent {
+            icon: icon.into(),
+            quality: quality.min(6) as u8,
+        });
+        while self.0.len() > 24 {
+            self.0.pop_front();
+        }
+    }
+
+    pub(crate) fn push_money(&mut self, copper: u32) {
+        if copper == 0 {
+            return;
+        }
+        self.0.push_back(LootFxEvent {
+            icon: coin_icon(copper).to_string(),
+            quality: 1,
+        });
+        while self.0.len() > 24 {
+            self.0.pop_front();
         }
     }
 }
@@ -1174,6 +1235,7 @@ impl Plugin for UiLootPlugin {
         app.init_resource::<LootState>()
             .add_lane("loot", peek_loot, fire_loot, None)
             .init_resource::<LootConfig>()
+            .init_resource::<LootFxTee>()
             .init_resource::<LootLatch>()
             .init_resource::<LootKneel>()
             .init_resource::<AutoLootByte>()
@@ -1336,6 +1398,7 @@ fn drain_receives(
     rolls: RollCatalogs,
     owner: &dyn Fn(u64) -> Option<Option<String>>,
     received: &dyn Fn(&PendingReceive, &benilla_protocol::ItemInfo),
+    mut fx: Option<&mut LootFxTee>,
 ) -> Vec<PendingReceive> {
     let mut still = Vec::new();
     for r in pending {
@@ -1373,15 +1436,21 @@ fn drain_receives(
                 let icon = icons
                     .and_then(|i| i.catalog.get(display_id))
                     .and_then(|d| d.icon.clone());
-                if let Some(icon) = icon {
+                if let Some(icon) = icon.as_ref() {
                     debug!(
                         "ui_loot: ITEM_PUSH container {} icon {icon} (item {})",
                         r.container, r.entry
                     );
                     script.fire_event(
                         "ITEM_PUSH",
-                        vec![ScriptValue::Int(r.container), ScriptValue::Str(icon)],
+                        vec![
+                            ScriptValue::Int(r.container),
+                            ScriptValue::Str(icon.clone()),
+                        ],
                     );
+                    if let Some(fx) = fx.as_deref_mut() {
+                        fx.push_item(icon.clone(), quality);
+                    }
                 }
                 let line = r.in_chat.then(|| {
                     receive_line(
@@ -1457,6 +1526,7 @@ struct LootReads<'w, 's> {
     // harness without the tutorials.
     tutorials: Option<Res<'w, crate::tutorial::Tutorials>>,
     me: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    // LootFxTee lives on [`LootSteps`] only — same system as this param would B0002.
 }
 
 impl LootReads<'_, '_> {
@@ -1498,7 +1568,7 @@ fn peek_loot(world: &World) -> Option<crate::lanes::Stamp> {
 /// the lane stops after a step whose firing stamped anything, so what it pushed fires next, and at
 /// a push with no VM to hear it, which waits there for one. Each packet's events fire inside its
 /// dispatch (`0x537aa0`), so `ITEM_PUSH` (`0x491be8`) reads the window the packets before it left.
-fn fire_loot(In(until): In<crate::lanes::Until>, mut vm: LootVm, reads: LootReads) {
+fn fire_loot(In(until): In<crate::lanes::Until>, mut vm: LootVm, mut reads: LootReads) {
     loop {
         let push_next = matches!(vm.own().0.loot.steps.front(), Some((_, Step::Push(..))));
         if push_next && !vm.run(|script| script.is_some()) {
@@ -1507,7 +1577,7 @@ fn fire_loot(In(until): In<crate::lanes::Until>, mut vm: LootVm, reads: LootRead
         let Some((stamp, step)) = vm.own().0.loot.pop(until) else {
             return;
         };
-        let ((), moved) = crate::lanes::firing(stamp, || fire_step(&mut vm, &reads, step));
+        let ((), moved) = crate::lanes::firing(stamp, || fire_step(&mut vm, &mut reads, step));
         if moved {
             return;
         }
@@ -1553,7 +1623,7 @@ fn on_its_window(vm: &mut LootVm, w: Window, f: impl FnOnce(&mut LootVm)) {
 /// One step, on the window its packet left ([`on_its_window`]); a step of a session a later
 /// response replaced runs on all the cells that session left. A response's step ends with its
 /// copier's end.
-fn fire_step(vm: &mut LootVm, reads: &LootReads, step: Step) {
+fn fire_step(vm: &mut LootVm, reads: &mut LootReads, step: Step) {
     match step {
         Step::Cleared { row, left } => on_its_window(vm, left, |vm| {
             vm.turn(|script, _| {
@@ -1651,7 +1721,8 @@ fn fire_step(vm: &mut LootVm, reads: &LootReads, step: Step) {
             steps.loot.sweep_source_live = false;
         }
         Step::Push(r, at) => on_its_window(vm, at, |vm| {
-            let still = emit_pushes(vm, vec![r], &reads.pushes());
+            let inputs = reads.pushes();
+            let still = emit_pushes(vm, vec![r], &inputs);
             vm.own().0.loot.waiting.extend(still);
         }),
     }
@@ -1831,7 +1902,7 @@ fn run_then<X: bevy::ecs::system::SystemParam + 'static>(
     }
 }
 
-/// What a push's firing reads.
+/// What a push's firing reads (FX tee comes from [`LootSteps`] inside the turn).
 struct PushInputs<'a> {
     items: &'a Items,
     icons: Option<&'a ItemDisplays>,
@@ -1845,15 +1916,15 @@ struct PushInputs<'a> {
 }
 
 /// Fire `batch` as one turn ([`drain_receives`]); what still waits on its template comes back.
-fn emit_pushes<P: bevy::ecs::system::SystemParam + 'static>(
-    vm: &mut VmWith<'_, '_, P>,
+fn emit_pushes(
+    vm: &mut LootVm,
     batch: Vec<PendingReceive>,
-    with: &PushInputs,
+    with: &PushInputs<'_>,
 ) -> Vec<PendingReceive> {
     if batch.is_empty() {
         return batch;
     }
-    vm.turn(|script, _| match script {
+    vm.turn(|script, (mut steps, _)| match script {
         Some(script) => drain_receives(
             batch,
             with.items,
@@ -1879,6 +1950,7 @@ fn emit_pushes<P: bevy::ecs::system::SystemParam + 'static>(
                     tutorials.trigger_now(id);
                 }
             },
+            steps.fx.as_deref_mut(),
         ),
         None => batch,
     })
@@ -1907,6 +1979,7 @@ pub(crate) fn seat_loot_steps(world: &mut World) {
     world.init_resource::<LootLatch>();
     world.init_resource::<AutoLootByte>();
     world.init_resource::<LootConfig>();
+    world.init_resource::<LootFxTee>();
     world.init_resource::<GroupState>();
     world.init_resource::<crate::ui_chat::ChatLog>();
     world.init_resource::<crate::ui_action::UiErrorKeys>();

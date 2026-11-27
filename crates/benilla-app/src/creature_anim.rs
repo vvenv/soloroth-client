@@ -696,6 +696,9 @@ pub(crate) struct Casting {
     pub(crate) spell_id: u32,
     #[allow(dead_code)]
     pub(crate) until: Option<Instant>,
+    /// Full cast window in ms (`cast_time_ms` at start, grown by pushback). Drives the
+    /// product cast bar fill; 0 when `until` is unset (anim-only markers).
+    pub(crate) duration_ms: u32,
 }
 
 /// The reference's PlayAnimation order: handlers run in packet order and the later play wins
@@ -1426,6 +1429,7 @@ mod attack_stand_tests {
             self.world.entity_mut(self.me).insert(Casting {
                 spell_id,
                 until: None,
+                duration_ms: 0,
             });
         }
 
@@ -1696,6 +1700,7 @@ mod attack_stand_tests {
         a.world.entity_mut(a.me).insert(Casting {
             spell_id: PLAIN,
             until: None,
+            duration_ms: 0,
         });
         a.start(false);
         assert!(a.world.get::<Casting>(a.me).is_none(), "the record's cast");
@@ -1813,6 +1818,7 @@ mod attack_stand_tests {
             Casting {
                 spell_id: AUTO_SHOT,
                 until: None,
+                duration_ms: 0,
             },
         ));
         a.world.resource_mut::<crate::spell::AutoRepeatActive>().0 = Some(AUTO_SHOT);

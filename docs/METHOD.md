@@ -57,6 +57,10 @@ crate of its own or a fork, and benilla opens a piece of itself to such a crate 
   alone, listed in no addon list and always on, and offering nothing another addon can build on.
   Anything that changes what the stock UI does or shows lives in the layer, and the layer does
   not grow: a test names its files and fails on a new one.
+- **Soloroth native UI (Deviation).** When `WOW_NATIVE_UI` is on (product default; off with
+  `=0`), world entry skips FrameXML/AddOns and paints HUD/panels/glue from
+  `crates/soloroth-ui` into the existing `UiQuads` pass. Stock `Bindings.xml` still seats so
+  movement and look keys dispatch; no Lua player UI frames on that path.
 - **A setting's default is the reference's default.** Every option boots at the stock 1.12
   value. Shipping another value costs an explicit `Deviates` row with the reason, and a test
   fails a row that drifts either way.

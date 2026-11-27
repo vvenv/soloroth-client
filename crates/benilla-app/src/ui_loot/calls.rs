@@ -87,6 +87,8 @@ pub(crate) struct LootSteps<'w, 's> {
     names: Option<Res<'w, crate::names::NameCache>>,
     chat: Res<'w, crate::ui_chat::ChatLog>,
     cfg: Res<'w, LootConfig>,
+    /// Shared with the loot lane's push path ([`super::fire_loot`]); not also on `LootReads`.
+    pub(super) fx: Option<ResMut<'w, super::LootFxTee>>,
 }
 
 impl LootSteps<'_, '_> {
@@ -215,6 +217,21 @@ impl LootSteps<'_, '_> {
             self.lock_open_item(script, open);
         }
         self.resume_tail(owed)
+    }
+
+    /// Native bag right-click open: same latch / lock / `CMSG_OPEN_ITEM` as [`Self::open_item`],
+    /// but the owed steps run in place. The Lua path's CallTail submits `LootCall::Resume`, which
+    /// needs a lent [`crate::script_calls::ScriptCallHost`]; the native drain has none, so a bare
+    /// tail would refuse and leave the send stuck (clam never opens).
+    pub(crate) fn open_item_native(&mut self, script: &mut UiScript, open: OpenItem) {
+        let owed = self.loot.then.len();
+        let _ = self.open_item(script, open);
+        while self.loot.then.len() > owed {
+            let Some(then) = self.loot.then.pop() else {
+                break;
+            };
+            self.then(script, then);
+        }
     }
 
     /// `OpenItem`'s end: the item becomes the loot target (`0x5edcc0`), which the type-1 answer's
@@ -430,9 +447,11 @@ impl LootSteps<'_, '_> {
         }
         let open = self.loot.window.source.is_some() && !self.loot.window_closed_since();
         if self.byte.0 && open {
+            self.loot.native_hide_panel = true;
             self.sweep(script, false);
         } else {
             self.byte.0 = false;
+            self.loot.native_hide_panel = false;
             script.fire_event("LOOT_OPENED", vec![]);
         }
     }
@@ -461,11 +480,15 @@ impl LootSteps<'_, '_> {
             let grouped = self.group.party_slots().next().is_some_and(|m| m.guid != 0)
                 || self.group.raid_held();
             if !self.loot.coin_line_shown && window.has_coin() && !grouped {
+                let gold = window.gold;
                 let line = crate::ui_chat::ChatEvent::text_only(
                     crate::ui_chat::ChatEventKind::Money,
-                    money_line(script, window.gold),
+                    money_line(script, gold),
                 );
                 self.chat.show_now(script, &line);
+                if let Some(fx) = self.fx.as_mut() {
+                    fx.push_money(gold);
+                }
                 self.loot.then.push(Then::SweepRows { flag });
                 return;
             }
@@ -510,7 +533,16 @@ impl LootSteps<'_, '_> {
         self.loot.coin_line_shown = true; // `0x4c221e`
         if self.loot.sweep_has_contents(&self.objects) {
             if !flag {
-                script.fire_event("LOOT_OPENED", vec![]);
+                // Native UI: auto-loot leftovers stay on the corpse (no loot list); bind
+                // confirm keeps the session for the modal.
+                if crate::run_mode::native_ui()
+                    && self.loot.native_hide_panel
+                    && self.loot.pending_bind_confirm.is_none()
+                {
+                    self.end_window(script, false);
+                } else {
+                    script.fire_event("LOOT_OPENED", vec![]);
+                }
             }
         } else {
             self.end_window(script, false);

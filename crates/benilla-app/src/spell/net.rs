@@ -702,9 +702,19 @@ fn on_spell_failed_other(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Sce
     }
 }
 
-fn on_spell_delayed(In(ev): In<SessionEvent>, mut l: Lifecycle) {
+fn on_spell_delayed(
+    In(ev): In<SessionEvent>,
+    mut l: Lifecycle,
+    mut castings: Query<&mut Casting, With<SelfPlayer>>,
+) {
     if let SessionEvent::SpellDelayed { caster, delay_ms } = ev {
-        spell_delayed(caster, delay_ms, &l.self_guid, &mut l.reports);
+        spell_delayed(
+            caster,
+            delay_ms,
+            &l.self_guid,
+            &mut l.reports,
+            &mut castings,
+        );
     }
 }
 
@@ -1512,6 +1522,7 @@ fn spell_start(
         commands.entity(e).insert(Casting {
             spell_id,
             until: Some(Instant::now() + Duration::from_millis(u64::from(cast_time_ms))),
+            duration_ms: cast_time_ms,
         });
     }
     // `0x6ec220`'s precast: another unit's unless the packet's flag bit 0 is set (`0x6e78f8`,
@@ -1826,13 +1837,26 @@ fn spell_failed_other(
 /// `SMSG_SPELL_DELAYED`: pushback. A hit on our cast extends its timer by `delay_ms` (vmangos
 /// `Spell::Delayed`), and the bar's window slides out by the same (`SPELLCAST_DELAYED`). Sent
 /// only to the caster, but gated on the caster guid like every own-cast edge.
-fn spell_delayed(caster: u64, delay_ms: u32, self_guid: &SelfGuid, reports: &mut CastReports) {
+fn spell_delayed(
+    caster: u64,
+    delay_ms: u32,
+    self_guid: &SelfGuid,
+    reports: &mut CastReports,
+    castings: &mut Query<&mut Casting, With<SelfPlayer>>,
+) {
     debug!("net: spell delayed by {caster:#x} (+{delay_ms}ms pushback)");
     if self_guid.0 == Some(caster) {
         if *crate::net::CAST_TRACE {
             info!("cast-trace: RECV SPELL_DELAYED — +{delay_ms}ms pushback (bar extends, does NOT vanish)");
         }
         reports.bar(CastBarEdge::Delayed { delay_ms });
+        // Keep the product cast bar's `until` / duration in step with the Lua bar window.
+        if let Ok(mut cast) = castings.single_mut() {
+            if let Some(until) = cast.until.as_mut() {
+                *until += Duration::from_millis(u64::from(delay_ms));
+                cast.duration_ms = cast.duration_ms.saturating_add(delay_ms);
+            }
+        }
     }
 }
 
@@ -2959,6 +2983,7 @@ mod tests {
         s.app.world_mut().entity_mut(me).insert(Casting {
             spell_id: FIREBALL,
             until: None,
+            duration_ms: 0,
         });
         s.go(FIREBALL);
         assert!(s.app.world().get::<Casting>(me).is_some(), "no reap");
@@ -3470,6 +3495,7 @@ mod tests {
         s.app.world_mut().entity_mut(s.self_e).insert(Casting {
             spell_id: FIREBALL,
             until: None,
+            duration_ms: 0,
         });
         s.go(6136);
         s.go(FIREBALL);
