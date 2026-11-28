@@ -58,9 +58,10 @@ pub struct ActionSlot {
     pub cooldown: f32,
     /// True while the slot is held (mouse / key) — pressed highlight.
     pub pressed: bool,
-    /// Bag / charge total for item actions (1.12 `GetActionCount`); 0 for spells.
+    /// Bag / charge total for consumable items, or first-reagent stack for reagent spells.
     pub count: u32,
-    /// Paint `count` in the corner — 1.12 `IsConsumableAction` (ammo / thrown / depleting use).
+    /// Paint `count` in the corner — consumable items (1.12 `IsConsumableAction`) or
+    /// product reagent spells (e.g. Slow Fall → Light Feather).
     pub show_count: bool,
     /// Bound spell id (0 when empty / pure item / unbound macro) — hover tip expand.
     pub spell_id: u32,
@@ -151,18 +152,6 @@ pub enum CraftDifficulty {
     Trivial,
 }
 
-impl CraftDifficulty {
-    /// List header for the skill-up band (橙 → 灰).
-    pub fn group_label(self) -> &'static str {
-        match self {
-            Self::Optimal => "橙色",
-            Self::Medium => "黄色",
-            Self::Easy => "绿色",
-            Self::Trivial => "灰色",
-        }
-    }
-}
-
 /// Tradeskill recipe row while the craft window is open.
 #[derive(Clone, Debug, Default)]
 pub struct CraftRow {
@@ -177,8 +166,6 @@ pub struct CraftRow {
     pub reagents: String,
     /// Skill-up chance band; paints the recipe name orange / yellow / green / gray.
     pub difficulty: CraftDifficulty,
-    /// Difficulty-band header (name only); `spell_id` 0 — not craftable.
-    pub is_header: bool,
 }
 
 /// Character panel skill line (weapon / defense / …).
@@ -274,7 +261,7 @@ pub struct OptionsSnap {
     pub sound_volume: f32,
     /// Action-bar / buff·debuff hover shows expanded spell (or item) description.
     pub spell_tips: bool,
-    /// Current target's health bar above its head when in range (default on).
+    /// Hostile target's health bar above its head when in range (default on).
     pub target_overhead_hp: bool,
     /// Item / money icons arc into the bag button (default on).
     pub loot_fx: bool,
@@ -295,17 +282,17 @@ pub struct LootFxSnap {
     pub t: f32,
 }
 
-/// Projected overhead health for the current target (host fills when in range).
+/// Projected overhead health for a hostile target (host fills when in range).
 #[derive(Clone, Debug, Default)]
 pub struct TargetOverheadSnap {
     /// Screen centre-x of the bar (logical px, y-down).
     pub x: f32,
-    /// Screen top of the bar (logical px).
+    /// Screen y of the name-cleared lift point; the bar is drawn above this (y-down).
     pub y: f32,
     pub health: f32,
     pub health_max: f32,
-    /// Unit's reaction toward the player (`Reaction` scale: ≤1 hostile, 2–3
-    /// neutral, ≥4 friendly). Colours the bar like V-key nameplates.
+    /// Unit's reaction toward the player (`Reaction` scale). Host only fills when
+    /// Hostile (≤1); kept for the red nameplate tint.
     pub reaction: u8,
 }
 
@@ -622,6 +609,8 @@ pub struct Snapshot {
     pub party_targets: Vec<UnitSnap>,
     pub xp: f32,
     pub xp_max: f32,
+    /// Resting XP still available on the bar (`GetXPExhaustion`: pool × 2). 0 when not rested.
+    pub xp_rested: f32,
     pub cast_name: Option<String>,
     pub cast_frac: f32,
     /// Elapsed cast time in seconds (shown as `elapsed / total`).
@@ -727,7 +716,7 @@ pub struct Snapshot {
     /// Standing spell wants an item (Disenchant, enchant scroll, poison, …):
     /// bag left-click binds instead of picking up.
     pub wants_item_target: bool,
-    /// Target overhead HP when option on and unit within range / on screen.
+    /// Hostile target overhead HP when option on and unit within range / on screen.
     pub target_overhead: Option<TargetOverheadSnap>,
     /// Active fly-to-bag loot icons.
     pub loot_fx: Vec<LootFxSnap>,

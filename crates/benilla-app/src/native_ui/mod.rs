@@ -1720,7 +1720,7 @@ fn enrich_minimap_blip_tooltip(
 
 /// Fill `snap.tooltip` from the world mouseover when no UI hit owns the pointer.
 /// Stock GameTooltip is absent under native UI; this is the plate the player sees.
-/// Project the selected target's HP onto the screen when the option is on and in range.
+/// Project a hostile target's HP onto the screen when the option is on and in range.
 fn fill_target_overhead(snap: &mut soloroth_ui::snapshot::Snapshot, view: &TargetOverheadView) {
     snap.target_overhead = None;
     if !snap.options.target_overhead_hp || !snap.target.exists || snap.target.health_max <= 0.0 {
@@ -1766,7 +1766,8 @@ fn fill_target_overhead(snap: &mut soloroth_ui::snapshot::Snapshot, view: &Targe
     else {
         return;
     };
-    // Same palette as V-key nameplates (`0x7cbaa0`): hostile red, neutral yellow, friendly green.
+    // Same palette as V-key nameplates (`0x7cbaa0`). Only Hostile (≤1): neutrals / friendlies
+    // keep a clean name; a neutral that turns Hostile in combat picks the bar up then.
     let reaction = {
         let rel = view.relations.get();
         match (sel.guid, view.relations.me()) {
@@ -1778,6 +1779,9 @@ fn fill_target_overhead(snap: &mut soloroth_ui::snapshot::Snapshot, view: &Targe
             _ => benilla_formats::Reaction::Neutral as u8,
         }
     };
+    if reaction > benilla_formats::Reaction::Hostile as u8 {
+        return;
+    }
     snap.target_overhead = Some(soloroth_ui::snapshot::TargetOverheadSnap {
         x: screen.x,
         y: screen.y,
@@ -2354,8 +2358,8 @@ fn enrich_hover_tooltip(
         let Some(row) = snap.craft.get(i) else {
             return;
         };
-        if row.is_header || row.product_entry == 0 {
-            // Header / pure enchant / learn: leave tip alone (UI falls back to name + reagents).
+        if row.product_entry == 0 {
+            // Pure enchant / learn: leave tip alone (UI falls back to name + reagents).
             return;
         }
         // Ask for the product template; until it lands, keep tip empty so UI shows
@@ -2589,6 +2593,13 @@ fn native_pointer(
                 } else {
                     input::click_snap(&mut state.0, id, snap)
                 }
+            } else if state.0.companions_open
+                && (soloroth_ui::product::hit::COMP.0
+                    ..soloroth_ui::product::hit::COMP.0
+                        + soloroth_ui::product::COMPANIONS.len() as u32)
+                    .contains(&id.0)
+            {
+                input::companion_click(id, shift, snap)
             } else if state.0.bags_open
                 && shift
                 && (soloroth_ui::state::id::BAG_BASE.0
@@ -2656,6 +2667,15 @@ fn native_pointer(
                         let _ = sinks.apply(action, state.0.glue_selected, &mut state.0);
                     }
                 }
+            } else if state.0.companions_open
+                && (soloroth_ui::product::hit::COMP.0
+                    ..soloroth_ui::product::hit::COMP.0
+                        + soloroth_ui::product::COMPANIONS.len() as u32)
+                    .contains(&id.0)
+            {
+                click_consumed.0 = true;
+                let action = input::companion_pickup(&mut state.0, id, snap);
+                let _ = sinks.apply(action, state.0.glue_selected, &mut state.0);
             } else if state.0.bags_open
                 && (soloroth_ui::state::id::BAG_BASE.0
                     ..soloroth_ui::state::id::BAG_BASE.0 + soloroth_ui::state::id::BAG_SLOT_COUNT)

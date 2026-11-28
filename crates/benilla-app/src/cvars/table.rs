@@ -394,7 +394,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours(
         "ShowTargetOverheadHp",
         "1",
-        "product option: draw selected target health over its head within 20 yd; stock uses V-key nameplates",
+        "product option: draw hostile target health above its name within 20 yd; stock uses V-key nameplates",
     ),
     // The overhead-name gates, registered at `0x6c7470` into mask `0xce8720`: `UnitNamePlayer`
     // (`0x86c694`) "1" (`0x82e748`), `UnitNameNPC` (`0x86c6a4`) and `UnitNameOwn` (`0x86c6b0`) "0"

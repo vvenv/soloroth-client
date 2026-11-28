@@ -721,6 +721,8 @@ pub mod id {
     pub const TRACK_HERBS: HitId = HitId(33);
     /// Minimap-left Find Minerals toggle.
     pub const TRACK_MINERALS: HitId = HitId(34);
+    /// Thin XP strip above 主上 (hover tip only).
+    pub const XP_BAR: HitId = HitId(35);
     pub const OPT_VOL_DOWN: HitId = HitId(42);
     pub const OPT_VOL_UP: HitId = HitId(43);
     pub const OPT_MUSIC_DOWN: HitId = HitId(44);

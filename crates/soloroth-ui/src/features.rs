@@ -1070,7 +1070,7 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         id::COMP_TAB_PET,
         pet_tab,
         state.panel_paint_z + 4,
-        "小动物",
+        "宠物",
         !mount || state.hover == Some(id::COMP_TAB_PET),
     );
     frame.button(
@@ -1094,15 +1094,22 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         return;
     }
 
+    // Spread across the panel so long mount names (≤10 CJK) stay one line. Label height
+    // must equal the font size — a taller box lets the host wrap the last glyph onto a
+    // second row (see paint_hover_tooltip).
     let cols = 4usize;
     let cell = 52.0;
-    let gap = 6.0;
+    let name_size = 9.0;
+    let pitch = crate::chrome::content_w(r) / cols as f32;
+    let row_pitch = cell + 4.0 + name_size + 6.0;
+    let label_w = (pitch - 4.0).max(cell);
     for (j, (idx, c)) in list.iter().skip(off).take(VIS).enumerate() {
         let col = j % cols;
         let row = j / cols;
+        let cx = crate::chrome::content_x(r) + col as f32 * pitch + pitch * 0.5;
         let cr = Rect::new(
-            r.x + 16.0 + col as f32 * (cell + gap),
-            r.y + 72.0 + row as f32 * (cell + gap + 14.0),
+            cx - cell * 0.5,
+            r.y + 72.0 + row as f32 * row_pitch,
             cell,
             cell,
         );
@@ -1122,10 +1129,10 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             text: None,
         });
         frame.label(
-            Rect::new(cr.x - 4.0, cr.bottom(), cell + 8.0, 14.0),
+            Rect::new(cx - label_w * 0.5, cr.bottom() + 2.0, label_w, name_size),
             state.panel_paint_z + 6,
             c.zh.to_string(),
-            9.0,
+            name_size,
             tokens::TEXT_DIM,
             Align::Center,
         );

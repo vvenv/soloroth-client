@@ -37,6 +37,7 @@ pub enum Action {
     BagSlot(u32),
     BagPage(usize),
     Loot(u32),
+    /// Buy one from the open vendor (`BuyMerchantItem` — right-click the row).
     Merchant(u32),
     Trainer(u32),
     Gossip(u32),
@@ -701,14 +702,14 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         id if id == id::BANK_SORT => Action::BankSort,
         HitId(v) if (id::CRAFT_QTY_DOWN_BASE.0..id::CRAFT_QTY_DOWN_BASE.0 + 48).contains(&v) => {
             let vis = (v - id::CRAFT_QTY_DOWN_BASE.0) as usize;
-            if let Some(row) = craft_row_at(state, snap, vis).filter(|r| !r.is_header) {
+            if let Some(row) = craft_row_at(state, snap, vis) {
                 state.nudge_craft_qty(row.spell_id, row.num_available, -1);
             }
             Action::None
         }
         HitId(v) if (id::CRAFT_QTY_UP_BASE.0..id::CRAFT_QTY_UP_BASE.0 + 48).contains(&v) => {
             let vis = (v - id::CRAFT_QTY_UP_BASE.0) as usize;
-            if let Some(row) = craft_row_at(state, snap, vis).filter(|r| !r.is_header) {
+            if let Some(row) = craft_row_at(state, snap, vis) {
                 state.nudge_craft_qty(row.spell_id, row.num_available, 1);
             }
             Action::None
@@ -717,7 +718,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             let vis = (v - id::CRAFT_ALL_BASE.0) as usize;
             match craft_snap_index(state, snap, vis) {
                 Some(index) => match snap.craft.get(index) {
-                    Some(row) if !row.is_header && row.spell_id != 0 => Action::CraftAll {
+                    Some(row) if row.spell_id != 0 => Action::CraftAll {
                         index: index as u32,
                         count: row.num_available.max(1),
                     },
@@ -896,7 +897,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             let vis = (v - id::CRAFT_BASE.0) as usize;
             match craft_snap_index(state, snap, vis) {
                 Some(index) => match snap.craft.get(index) {
-                    Some(row) if !row.is_header && row.spell_id != 0 => {
+                    Some(row) if row.spell_id != 0 => {
                         let count = state.craft_qty(row.spell_id, row.num_available);
                         Action::Craft {
                             index: index as u32,
@@ -928,11 +929,9 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         HitId(v) if (id::LOOT_BASE.0..id::LOOT_BASE.0 + 64).contains(&v) => {
             Action::Loot(v - id::LOOT_BASE.0 + npc_item_list_offset(state, snap.loot.len()) as u32)
         }
-        HitId(v) if (id::MERCHANT_BASE.0..id::MERCHANT_BASE.0 + 64).contains(&v) => {
-            Action::Merchant(
-                v - id::MERCHANT_BASE.0 + npc_item_list_offset(state, snap.merchant.len()) as u32,
-            )
-        }
+        // Classic: left-click is PickupMerchantItem (cursor hold → bag slot). Native
+        // buy is right-click only (`MerchantFrame.lua`); pickup cursor arc not wired yet.
+        HitId(v) if (id::MERCHANT_BASE.0..id::MERCHANT_BASE.0 + 64).contains(&v) => Action::None,
         HitId(v) if (id::TRAINER_BASE.0..id::TRAINER_BASE.0 + 64).contains(&v) => {
             Action::Trainer(
                 v - id::TRAINER_BASE.0 + npc_item_list_offset(state, snap.trainer.len()) as u32,
@@ -1177,48 +1176,16 @@ pub fn npc_item_list_offset(state: &UiState, total: usize) -> usize {
 }
 
 /// Indices into `snap.craft` for the painted list (`craft_have_mats` drops short recipes).
-/// Headers stay only when their band still has a craftable row.
 pub fn craft_view_indices(craft: &[CraftRow], have_mats_only: bool) -> Vec<usize> {
     if !have_mats_only {
         return (0..craft.len()).collect();
     }
-    let mut out = Vec::with_capacity(craft.len());
-    let mut i = 0;
-    while i < craft.len() {
-        if craft[i].is_header {
-            let mut j = i + 1;
-            let mut any = false;
-            while j < craft.len() && !craft[j].is_header {
-                if craft[j].available {
-                    any = true;
-                    break;
-                }
-                j += 1;
-            }
-            if any {
-                out.push(i);
-                j = i + 1;
-                while j < craft.len() && !craft[j].is_header {
-                    if craft[j].available {
-                        out.push(j);
-                    }
-                    j += 1;
-                }
-                i = j;
-            } else {
-                i += 1;
-                while i < craft.len() && !craft[i].is_header {
-                    i += 1;
-                }
-            }
-        } else {
-            if craft[i].available {
-                out.push(i);
-            }
-            i += 1;
-        }
-    }
-    out
+    craft
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.available)
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Craft / tradeskill rows painted per page (must match [`crate::panels`] craft list).
@@ -1276,6 +1243,53 @@ pub fn spellbook_pickup(state: &mut UiState, visible_row: usize, snap: &Snapshot
         return Action::None;
     }
     set_drag(state, DragPayload::Spell(sp.spell_id), sp.icon.clone());
+    Action::None
+}
+
+/// Companion catalog index from a pets/mounts hit id (absolute into [`product::COMPANIONS`]).
+fn companion_index(id: HitId) -> Option<usize> {
+    let n = product::COMPANIONS.len() as u32;
+    if (phit::COMP.0..phit::COMP.0 + n).contains(&id.0) {
+        Some((id.0 - phit::COMP.0) as usize)
+    } else {
+        None
+    }
+}
+
+fn companion_at(id: HitId, snap: &Snapshot) -> Option<&'static product::Companion> {
+    let i = companion_index(id)?;
+    let c = product::COMPANIONS.get(i)?;
+    if c.spell_id == 0 || !snap.companion_known.contains(&c.spell_id) {
+        return None;
+    }
+    Some(c)
+}
+
+/// Shift-click a pet/mount icon → first empty main-bar slot; plain click summons/mounts.
+pub fn companion_click(id: HitId, shift: bool, snap: &Snapshot) -> Action {
+    let Some(c) = companion_at(id, snap) else {
+        return Action::None;
+    };
+    if shift {
+        Action::PlaceSpellOnBar {
+            spell_id: c.spell_id,
+            wire_slot: None,
+        }
+    } else {
+        Action::FeatCmd(id.0)
+    }
+}
+
+/// Right-click a pet/mount icon → hold its spell for action-bar drop.
+pub fn companion_pickup(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
+    let Some(c) = companion_at(id, snap) else {
+        return Action::None;
+    };
+    set_drag(
+        state,
+        DragPayload::Spell(c.spell_id),
+        Some(c.icon.to_string()),
+    );
     Action::None
 }
 
@@ -1405,7 +1419,7 @@ pub fn world_right_click_held(state: &mut UiState) -> Action {
     Action::None
 }
 
-/// Start a left-button content drag if `id` is a spell / bag / action source.
+/// Start a left-button content drag if `id` is a spell / companion / bag / action source.
 ///
 /// Returns true when the host should wait for move/release instead of firing a click.
 pub fn try_begin_content_drag(
@@ -1419,9 +1433,10 @@ pub fn try_begin_content_drag(
     if state.drag.is_some() || state.content_drag.is_some() || state.panel_drag.is_some() {
         return false;
     }
-    // Shift shortcuts skip drag: spell → first empty bar slot; bag → split stack.
+    // Shift shortcuts skip drag: spell/pet → first empty bar slot; bag → split stack.
     if shift
         && (spellbook_visible_row(id).is_some()
+            || companion_index(id).is_some()
             || (id::BAG_BASE.0..id::BAG_BASE.0 + id::BAG_SLOT_COUNT).contains(&id.0))
     {
         return false;
@@ -1462,6 +1477,12 @@ fn content_drag_source(
             return None;
         }
         return Some((DragPayload::Spell(sp.spell_id), sp.icon.clone()));
+    }
+    if let Some(c) = companion_at(id, snap) {
+        return Some((
+            DragPayload::Spell(c.spell_id),
+            Some(c.icon.to_string()),
+        ));
     }
     if (id::BAG_BASE.0..id::BAG_BASE.0 + id::BAG_SLOT_COUNT).contains(&id.0) {
         // Item-target spells (Disenchant …) take the left-click as a bind, not a drag.
@@ -1610,6 +1631,9 @@ pub fn end_content_drag(state: &mut UiState, frame: &Frame, x: f32, y: f32, snap
 fn dispatch_source_click(state: &mut UiState, id: HitId, shift: bool, snap: &Snapshot) -> Action {
     if let Some(row) = spellbook_visible_row(id) {
         return spellbook_click(state, row, shift, snap);
+    }
+    if companion_index(id).is_some() {
+        return companion_click(id, shift, snap);
     }
     click_snap(state, id, snap)
 }
@@ -2045,6 +2069,11 @@ fn open_map_menu(state: &mut UiState, uv: Option<(f32, f32)>) {
     });
 }
 
+/// Right-click a merchant list row → buy (`BuyMerchantItem`, classic).
+pub fn merchant_right_click(state: &UiState, visible: u32, snap: &Snapshot) -> Action {
+    Action::Merchant(visible + npc_item_list_offset(state, snap.merchant.len()) as u32)
+}
+
 /// Right-click a unit frame (or dismiss / strip cmds). `Some` → consume the world click.
 pub fn right_click_hit(
     state: &mut UiState,
@@ -2063,6 +2092,9 @@ pub fn right_click_hit(
     match id {
         // Plate / title / ×: consume so the click does not reach a covered panel or the world.
         id::PANEL_BODY | id::PANEL_DRAG | id::PANEL_CLOSE => Some(Action::None),
+        HitId(v) if (id::MERCHANT_BASE.0..id::MERCHANT_BASE.0 + 64).contains(&v) => {
+            Some(merchant_right_click(state, v - id::MERCHANT_BASE.0, snap))
+        }
         id if id == phit::MAP_CANVAS
             || (phit::MAP_ZONE_BASE.0..phit::MAP_ZONE_BASE.0 + 32).contains(&id.0) =>
         {
@@ -3431,12 +3463,6 @@ mod action_drag_tests {
         let mut snap = Snapshot::default();
         snap.craft = vec![
             CraftRow {
-                name: "容易".into(),
-                difficulty: CraftDifficulty::Easy,
-                is_header: true,
-                ..Default::default()
-            },
-            CraftRow {
                 name: "缺料".into(),
                 spell_id: 100,
                 available: false,
@@ -3453,12 +3479,6 @@ mod action_drag_tests {
                 ..Default::default()
             },
             CraftRow {
-                name: "一般".into(),
-                difficulty: CraftDifficulty::Medium,
-                is_header: true,
-                ..Default::default()
-            },
-            CraftRow {
                 name: "也缺".into(),
                 spell_id: 300,
                 available: false,
@@ -3469,8 +3489,8 @@ mod action_drag_tests {
         ];
         assert_eq!(
             craft_view_indices(&snap.craft, true),
-            vec![0, 2],
-            "header kept only for the band with a ready recipe"
+            vec![1],
+            "only ready recipes stay in the filtered view"
         );
 
         let mut state = UiState::default();
@@ -3479,11 +3499,11 @@ mod action_drag_tests {
         assert_eq!(click_snap(&mut state, id::CRAFT_HAVE_MATS, &snap), Action::None);
         assert!(state.craft_have_mats);
         assert_eq!(state.craft_offset, 0, "toggling filter resets the page");
-        // Visible row 1 is snap index 2 (齐备), not 1 (缺料).
+        // Visible row 0 is snap index 1 (齐备).
         assert_eq!(
-            click_snap(&mut state, HitId(id::CRAFT_BASE.0 + 1), &snap),
+            click_snap(&mut state, HitId(id::CRAFT_BASE.0), &snap),
             Action::Craft {
-                index: 2,
+                index: 1,
                 count: 1
             }
         );
@@ -3518,6 +3538,73 @@ mod action_drag_tests {
             }
         );
         assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn companion_drag_drops_on_bar() {
+        let mut snap = snap_with_bar();
+        let c = &product::COMPANIONS[0];
+        snap.companion_known = vec![c.spell_id];
+        let mut state = UiState::default();
+        let src = HitId(phit::COMP.0);
+        assert!(try_begin_content_drag(
+            &mut state, src, 10.0, 10.0, false, &snap
+        ));
+        update_content_drag(&mut state, 30.0, 10.0);
+        assert_eq!(state.drag, Some(DragPayload::Spell(c.spell_id)));
+
+        let mut frame = Frame::default();
+        frame.hits.push(crate::quad::Hit {
+            id: HitId(id::ACTION_BASE.0 + 2),
+            rect: Rect::new(100.0, 100.0, 20.0, 20.0),
+            z: 1,
+        });
+        let action = end_content_drag(&mut state, &frame, 110.0, 110.0, &snap);
+        assert_eq!(
+            action,
+            Action::PlaceSpellOnBar {
+                spell_id: c.spell_id,
+                wire_slot: Some(2),
+            }
+        );
+    }
+
+    #[test]
+    fn companion_click_without_drag_casts() {
+        let mut snap = snap_with_bar();
+        let c = &product::COMPANIONS[0];
+        snap.companion_known = vec![c.spell_id];
+        let mut state = UiState::default();
+        let src = HitId(phit::COMP.0);
+        assert!(try_begin_content_drag(
+            &mut state, src, 10.0, 10.0, false, &snap
+        ));
+        let frame = Frame::default();
+        let action = end_content_drag(&mut state, &frame, 11.0, 11.0, &snap);
+        assert_eq!(action, Action::FeatCmd(phit::COMP.0));
+    }
+
+    #[test]
+    fn shift_companion_places_on_first_empty() {
+        let mut snap = snap_with_bar();
+        let c = &product::COMPANIONS[0];
+        snap.companion_known = vec![c.spell_id];
+        let src = HitId(phit::COMP.0);
+        assert_eq!(
+            companion_click(src, true, &snap),
+            Action::PlaceSpellOnBar {
+                spell_id: c.spell_id,
+                wire_slot: None,
+            }
+        );
+        assert!(!try_begin_content_drag(
+            &mut UiState::default(),
+            src,
+            0.0,
+            0.0,
+            true,
+            &snap
+        ));
     }
 
     #[test]
@@ -3570,6 +3657,31 @@ mod action_drag_tests {
         let mut state = UiState::default();
         assert_eq!(bag_right_click(&mut state, 0, &snap), Action::BagSlot(0));
         assert!(state.drag.is_none());
+    }
+
+    #[test]
+    fn merchant_right_click_buys_left_does_not() {
+        let mut snap = Snapshot::default();
+        snap.merchant = (0..15)
+            .map(|i| crate::snapshot::ItemRow {
+                name: format!("货{i}"),
+                ..Default::default()
+            })
+            .collect();
+        let mut state = UiState::default();
+        state.merchant_open = true;
+        let row = HitId(id::MERCHANT_BASE.0);
+        assert_eq!(click_snap(&mut state, row, &snap), Action::None);
+        assert_eq!(
+            right_click_hit(&mut state, row, &snap, None),
+            Some(Action::Merchant(0))
+        );
+        // Visible row 1 on last page (offset 12) → absolute index 13.
+        state.list_offset = 12;
+        assert_eq!(
+            right_click_hit(&mut state, HitId(id::MERCHANT_BASE.0 + 1), &snap, None),
+            Some(Action::Merchant(13))
+        );
     }
 
     #[test]

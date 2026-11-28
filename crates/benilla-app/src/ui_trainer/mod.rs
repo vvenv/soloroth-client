@@ -961,9 +961,10 @@ impl TrainerSteps<'_, '_> {
 
 mod law;
 use law::{
-    category, service_description_waiting, service_group, service_icon_waiting, service_kind,
-    service_tooltip, ServiceText,
+    category, service_description_waiting, service_group, service_kind, service_tooltip,
+    ServiceText,
 };
+pub(crate) use law::service_icon_waiting;
 #[cfg(test)]
 use law::{service_description, service_icon};
 

@@ -16,7 +16,7 @@ pub const BORDER: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 pub const HOVER: [f32; 4] = [1.0, 0.82, 0.0, 1.0];
 
 /// Flat panel fill alpha (Adapta appearance.border.background).
-pub const PANEL_ALPHA: f32 = 0.75;
+pub const PANEL_ALPHA: f32 = 0.25;
 
 /// Panel background RGBA (Adapta teal).
 pub const PANEL: [f32; 4] = [0.05, 0.15, 0.15, PANEL_ALPHA];

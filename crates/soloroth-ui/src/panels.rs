@@ -93,11 +93,12 @@ pub fn paint_tooltip(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     }
 }
 
-/// One painted tip row: wrapped text, or「售价」+ coin icons (`|m{copper}` from the host).
+/// One painted tip row: wrapped text,「售价」+ coins (`|m{copper}`), or a hairline (`|hr`).
 #[derive(Debug)]
 enum TipRow {
     Text(String, [f32; 4]),
     SellPrice(u32),
+    Rule,
 }
 
 /// Short strip tips stay tight; item compare tips grow up to this before wrapping.
@@ -121,6 +122,7 @@ fn tip_row_width(row: &TipRow, font: f32) -> f32 {
     match row {
         TipRow::Text(l, _) => tip_text_width(l, font),
         TipRow::SellPrice(c) => tip_money_line_w(*c, font),
+        TipRow::Rule => 0.0,
     }
 }
 
@@ -133,6 +135,10 @@ fn layout_tip_rows(tip: &str, font: f32, pad_x: f32) -> Option<(f32, f32, Vec<Ti
 
     let mut pending: Vec<TipRow> = Vec::new();
     for (i, line) in raw.iter().enumerate() {
+        if *line == "|hr" {
+            pending.push(TipRow::Rule);
+            continue;
+        }
         if let Some(copper) = parse_tip_money(line) {
             pending.push(TipRow::SellPrice(copper));
             continue;
@@ -160,6 +166,9 @@ fn layout_tip_rows(tip: &str, font: f32, pad_x: f32) -> Option<(f32, f32, Vec<Ti
         match row {
             TipRow::SellPrice(c) => {
                 rows.push(TipRow::SellPrice(c));
+            }
+            TipRow::Rule => {
+                rows.push(TipRow::Rule);
             }
             TipRow::Text(line, color) => {
                 for piece in wrap_tip_line(&line, wrap_inner, font) {
@@ -280,6 +289,14 @@ fn paint_hover_tooltip(
                     Z_TEXT,
                     copper,
                     crate::money::MoneyStyle::Compact,
+                );
+            }
+            TipRow::Rule => {
+                // Hairline through the row slot (same cadence as text rows).
+                frame.fill(
+                    Rect::new(tx + PAD_X, yr + FONT * 0.5, inner_w, 1.0),
+                    Z_TEXT,
+                    [tokens::HOVER[0], tokens::HOVER[1], tokens::HOVER[2], 0.45],
                 );
             }
         }
@@ -525,6 +542,20 @@ mod tip_tests {
     }
 
     #[test]
+    fn tip_hr_marker_is_a_rule_row() {
+        let tip = "|cQ2测试剑\n装备后\n|cff20ff20力量 +4\n|hr\n|cQ1旧剑（当前）";
+        let (_, _, rows) = layout_tip_rows(tip, 12.0, 10.0).expect("rows");
+        assert!(
+            rows.iter().any(|r| matches!(r, TipRow::Rule)),
+            "expected |hr → Rule, got {rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|r| matches!(r, TipRow::Text(t, _) if t == "|hr")),
+            "|hr must not paint as literal text: {rows:?}"
+        );
+    }
+
+    #[test]
     fn long_item_desc_fits_or_wraps_inside_max() {
         let tip = "|cQ0脏兮兮的东西\n你根本无法看出这个沾满污泥的东西到底是什么\n|m38";
         let (w, inner_w, rows) = layout_tip_rows(tip, 12.0, 10.0).expect("rows");
@@ -765,12 +796,7 @@ fn paint_craft(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         return;
     }
     for (j, &idx) in view.iter().skip(off).take(VIS).enumerate() {
-        let row = &snap.craft[idx];
-        if row.is_header {
-            paint_craft_header(frame, state, r, j, row, ROW_H, LIST_TOP);
-        } else {
-            paint_craft_row(frame, state, r, j, row, ROW_H, LIST_TOP);
-        }
+        paint_craft_row(frame, state, r, j, &snap.craft[idx], ROW_H, LIST_TOP);
     }
 }
 
@@ -820,27 +846,6 @@ fn paint_craft_have_mats(frame: &mut Frame, state: &UiState, panel: Rect) {
         rect,
         z: state.panel_paint_z + 8,
     });
-}
-
-fn paint_craft_header(
-    frame: &mut Frame,
-    state: &UiState,
-    panel: Rect,
-    j: usize,
-    row: &CraftRow,
-    row_h: f32,
-    list_top: f32,
-) {
-    let yr = panel.y + list_top + j as f32 * row_h;
-    let rr = Rect::new(panel.x + 12.0, yr, panel.w - 24.0, row_h - 4.0);
-    frame.label(
-        Rect::new(rr.x + 4.0, rr.y + (rr.h - 16.0) * 0.5, rr.w - 8.0, 16.0),
-        state.panel_paint_z + 4,
-        row.name.clone(),
-        12.0,
-        tokens::craft_difficulty(row.difficulty),
-        Align::Left,
-    );
 }
 
 fn paint_craft_row(
@@ -2443,7 +2448,7 @@ fn paint_options(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         Rect::new(cx, y, cw, ROW_H),
         id::OPT_TARGET_OVERHEAD,
         "目标头顶血量",
-        "目标在附近时在其头顶显示生命值",
+        "敌对目标在附近时在其头顶显示生命值",
         o.target_overhead_hp,
     );
     y += ROW_H + ROW_GAP;
@@ -3085,7 +3090,7 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     } else {
         greet_lines.len() as f32 * GREET_LINE + 6.0
     };
-    let options_h = if total == 0 { 28.0 } else { n as f32 * ROW_H };
+    let options_h = if total == 0 { 0.0 } else { n as f32 * ROW_H };
     let gap = if greet_h > 0.0 && total > 0 { 8.0 } else { 0.0 };
     // Height follows content — no forced empty plate (spirit healer is one short option).
     let h = crate::chrome::TITLE_H + GREET_TOP + greet_h + gap + options_h + crate::chrome::PAD;
@@ -3108,19 +3113,11 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             Align::Left,
         );
     }
+    if snap.gossip.is_empty() {
+        return;
+    }
     if !greet_lines.is_empty() {
         y += greet_h + gap;
-    }
-    if snap.gossip.is_empty() {
-        frame.label(
-            Rect::new(cx, y, cw, 24.0),
-            state.panel_paint_z + 4,
-            "（无选项）".to_string(),
-            13.0,
-            tokens::TEXT_DIM,
-            Align::Left,
-        );
-        return;
     }
     for (i, opt) in snap.gossip.iter().skip(off).take(n).enumerate() {
         let hr = Rect::new(cx, y + i as f32 * ROW_H, cw, ROW_H - 4.0);

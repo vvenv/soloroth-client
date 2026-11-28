@@ -16,6 +16,12 @@ pub const PINNED: &[u32] = &[
     5956,  // Blacksmith Hammer / 铁匠之锤
     6219,  // Arclight Spanner / 奥金扳手
     10498, // Gyromatic Micro-Adjuster / 侏儒微调器
+    // Enchanting rods (misc / trade tools; pin so「整理」keeps them with other profession kit).
+    6218,  // Runed Copper Rod / 符文铜棒
+    6339,  // Runed Silver Rod / 符文银棒
+    11130, // Runed Golden Rod / 符文金棒
+    11145, // Runed Truesilver Rod / 符文真银棒
+    16207, // Runed Arcanite Rod / 符文奥金棒
     // Fishing poles (weapon class; still pinned so「整理」puts them up front).
     6256,  // Fishing Pole / 钓鱼竿
     6365,  // Strong Fishing Pole

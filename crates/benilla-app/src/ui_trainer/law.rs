@@ -47,7 +47,7 @@ pub(super) fn service_icon(
 /// [`service_icon`], with `wait` set to the product whose record the lookup (`0x4d9096`) missed,
 /// beside the taught spell its owner is built from:
 /// the callback `0x4d9140` each getter call keeps on it (`0x4d907e`) runs `0x4d7d40` when it lands.
-pub(super) fn service_icon_waiting(
+pub(crate) fn service_icon_waiting(
     wire_spell: u32,
     trainer_type: u32,
     spells: &SpellCatalog,

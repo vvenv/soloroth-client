@@ -217,7 +217,7 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         let vis = (id.0 - id::CRAFT_ROW_BASE.0) as usize;
         let row = crate::input::craft_snap_index(state, snap, vis)
             .and_then(|i| snap.craft.get(i))?;
-        if row.is_header || (row.name.is_empty() && row.reagents.is_empty()) {
+        if row.name.is_empty() && row.reagents.is_empty() {
             return None;
         }
         return Some(if row.reagents.is_empty() {
@@ -269,6 +269,9 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
     if aura_off.is_some_and(|o| o < 128 || (160..168).contains(&o)) {
         return aura_tooltip(aura_off.unwrap(), snap);
     }
+    if id == id::XP_BAR {
+        return xp_bar_tooltip(snap);
+    }
     // Command-strip tips: name + default hotkey (matches `input::key` / host forwards).
     const STRIP: &[(u32, &str)] = &[
         (id::TOGGLE_BAGS.0, "背包 (B)"),
@@ -294,6 +297,26 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         return Some((*tip).to_string());
     }
     snap.tooltip.clone()
+}
+
+/// XP strip hover: current / next-level, percent, remaining, optional rested pool.
+fn xp_bar_tooltip(snap: &Snapshot) -> Option<String> {
+    // Stock hides the strip at 60; we still paint it — tip says 满级 when there is no next.
+    if snap.player.level >= 60 || snap.xp_max <= 0.0 {
+        return Some("经验\n已满级".into());
+    }
+    let cur = snap.xp.round().max(0.0) as u32;
+    let max = snap.xp_max.round().max(1.0) as u32;
+    let pct = 100.0 * snap.xp / snap.xp_max;
+    let need = max.saturating_sub(cur);
+    let mut tip = format!("经验\n{cur} / {max}（{pct:.1}%）\n还需 {need}");
+    if snap.xp_rested > 0.0 {
+        tip.push_str(&format!(
+            "\n休息经验 {}",
+            snap.xp_rested.round().max(0.0) as u32
+        ));
+    }
+    Some(tip)
 }
 
 /// Paperdoll primary / armor hover: total (base +bonus), then concrete combat numbers
@@ -537,6 +560,35 @@ mod strip_tip_tests {
             state.hover = Some(hid);
             assert_eq!(hover_tooltip(&state, &snap).as_deref(), Some(want));
         }
+    }
+
+    #[test]
+    fn xp_bar_hover_shows_progress_and_rested() {
+        use crate::snapshot::UnitSnap;
+        let mut snap = Snapshot::default();
+        snap.player = UnitSnap {
+            level: 12,
+            ..Default::default()
+        };
+        snap.xp = 1234.0;
+        snap.xp_max = 5678.0;
+        snap.xp_rested = 1400.0;
+        let mut state = UiState::default();
+        state.hover = Some(id::XP_BAR);
+        assert_eq!(
+            hover_tooltip(&state, &snap).as_deref(),
+            Some("经验\n1234 / 5678（21.7%）\n还需 4444\n休息经验 1400")
+        );
+        snap.xp_rested = 0.0;
+        assert_eq!(
+            hover_tooltip(&state, &snap).as_deref(),
+            Some("经验\n1234 / 5678（21.7%）\n还需 4444")
+        );
+        snap.player.level = 60;
+        assert_eq!(
+            hover_tooltip(&state, &snap).as_deref(),
+            Some("经验\n已满级")
+        );
     }
 
     #[test]

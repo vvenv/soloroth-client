@@ -1894,17 +1894,30 @@ fn send_spell_cast(
         })
     };
     if let Some(refusal) = validator::caster_refusal(def, &caster, &inputs, &mut scan) {
-        debug!("ui_action: cast {spell_id} refused locally — the validator ({refusal:?})");
-        if let Some(line) = refusal.line {
-            core.reports.line(refusal_line(line, spells));
-        }
-        match refusal.report {
-            Some(r) => refuse!(match r.arg {
-                Some(arg) => CastFail::local_arg(spell_id, r.reason, arg),
-                None => CastFail::local(spell_id, r.reason),
-            }),
-            // A learn rung reports nothing: the attempt's `xor al,al` exit alone (`0x60988e`).
-            None => return,
+        // Deviation: Soloroth auto-dismounts on cast. 1.12 refuses locally with 0x39 "You are
+        // mounted" before any packet (`0x609c6c`); vmangos CheckCast Unmounts + removes
+        // SPELL_AURA_MOUNTED and continues (Spell.cpp ~5683) unless taxi-flying (NOT_ON_TAXI).
+        // Letting 0x39 through (except on taxi) matches the server, so one press dismounts and
+        // casts.
+        let product_auto_dismount = refusal.report.is_some_and(|r| r.reason == 0x39)
+            && self_fields.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0;
+        if product_auto_dismount {
+            debug!(
+                "ui_action: cast {spell_id} while mounted — product auto-dismount, send through"
+            );
+        } else {
+            debug!("ui_action: cast {spell_id} refused locally — the validator ({refusal:?})");
+            if let Some(line) = refusal.line {
+                core.reports.line(refusal_line(line, spells));
+            }
+            match refusal.report {
+                Some(r) => refuse!(match r.arg {
+                    Some(arg) => CastFail::local_arg(spell_id, r.reason, arg),
+                    None => CastFail::local(spell_id, r.reason),
+                }),
+                // A learn rung reports nothing: the attempt's `xor al,al` exit alone (`0x60988e`).
+                None => return,
+            }
         }
     }
     // Every rung passed: the attempt fills the pending record with the spell (`0x6e4f88`), its
@@ -4108,5 +4121,64 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Product auto-dismount: a press while mounted that 1.12 would refuse with 0x39 goes out,
+    /// so the server can Unmount (Spell.cpp ~5683). Taxi flight still refuses locally.
+    #[test]
+    fn a_mounted_cast_sends_through_except_on_taxi() {
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID};
+        use crate::net::ObjectStore;
+        use benilla_protocol::ObjectFields;
+
+        const PLAIN: u32 = 133;
+        let (mut world, rx) = world();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(PLAIN, SpellDisplay::default())].into_iter().collect(),
+        );
+        world.insert_resource(spells);
+
+        let leak = |pairs: &[(u16, u32)]| -> &'static ObjectStore {
+            Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(pairs))))
+        };
+        let mounted = leak(&[(FIELD_UNIT_HEALTH, 100), (FIELD_UNIT_MOUNTDISPLAYID, 0x100)]);
+        let on_taxi = leak(&[
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_MOUNTDISPLAYID, 0x100),
+            (FIELD_UNIT_FLAGS, crate::player::UNIT_FLAG_TAXI_FLIGHT),
+        ]);
+        let press = |world: &mut World, store: &'static ObjectStore| {
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let base = ctx();
+                    let with_store = cast_target::CastContext {
+                        rel: cast_target::TargetRelations {
+                            self_store: Some(store),
+                            ..base.rel
+                        },
+                        ..base
+                    };
+                    ladder.send(PLAIN, &with_store, CastCommit::Spell);
+                })
+                .expect("one-shot");
+        };
+
+        press(&mut world, mounted);
+        assert!(
+            matches!(rx.try_recv(), Ok(ClientCommand::CastSpell { spell_id, .. }) if spell_id == PLAIN),
+            "mounted: cast packet goes out so the server can dismount"
+        );
+        assert!(world.resource::<CastReports>().refusals().is_empty());
+
+        // Clear the in-flight slot so the taxi press is not the same-spell bail (`6e4d43`).
+        world.resource_mut::<crate::spell::PendingCast>().clear_slot();
+        press(&mut world, on_taxi);
+        assert!(rx.try_recv().is_err(), "taxi: still refused locally");
+        assert_eq!(
+            world.resource_mut::<CastReports>().take_refusals(),
+            vec![CastFail::local(PLAIN, 0x39)]
+        );
     }
 }

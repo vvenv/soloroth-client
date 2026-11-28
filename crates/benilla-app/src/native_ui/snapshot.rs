@@ -245,6 +245,11 @@ pub(super) fn build(
         snap.gold = store.0.player_money().unwrap_or(0);
         snap.xp = store.0.player_xp().unwrap_or(0) as f32;
         snap.xp_max = store.0.player_next_level_xp().unwrap_or(0) as f32;
+        // `GetXPExhaustion`: rest byte 1 → pool × Exhaustion.dbc row-1 factor (2.0).
+        snap.xp_rested = match store.0.player_rest_state() {
+            Some(1) => store.0.player_rest_state_experience().unwrap_or(0) as f32 * 2.0,
+            _ => 0.0,
+        };
 
         fill_bags(&mut snap, src, store);
         fill_equipment(&mut snap, src, store);
@@ -821,6 +826,13 @@ fn fill_npc_panels(snap: &mut Snapshot, src: &SnapSources, me: Option<&ObjectSto
     if let Some(trainer) = src.trainer.as_ref() {
         if trainer.trainer.is_some() {
             use benilla_protocol::messages::trainer_spell_state;
+            // GetTrainerServiceIcon: tradeskill trainers show the taught spell's product
+            // item; class / mount / pet keep the wire spell's own icon.
+            let ask = match src.commands.as_deref() {
+                Some(c) => Ask::New(c),
+                None => Ask::Read,
+            };
+            let trainer_type = trainer.trainer_type;
             snap.trainer = trainer
                 .services
                 .iter()
@@ -838,11 +850,21 @@ fn fill_npc_panels(snap: &mut Snapshot, src: &SnapSources, me: Option<&ObjectSto
                             }
                         })
                         .unwrap_or_else(|| format!("法术 #{}", svc.spell));
-                    let icon = src
-                        .spells
-                        .as_ref()
-                        .and_then(|s| s.catalog.get(svc.spell))
-                        .and_then(|d| d.icon.clone());
+                    let icon = src.spells.as_ref().and_then(|spells| {
+                        let Some(items) = src.items.as_ref() else {
+                            return spells.catalog.get(svc.spell).and_then(|d| d.icon.clone());
+                        };
+                        let mut wait = None;
+                        crate::ui_trainer::service_icon_waiting(
+                            svc.spell,
+                            trainer_type,
+                            &spells.catalog,
+                            src.icons.as_deref(),
+                            items,
+                            ask,
+                            &mut wait,
+                        )
+                    });
                     // Wire colour as sent: red = skill/level/prereq short, grey = known.
                     let detail = match svc.state {
                         trainer_spell_state::RED => "不可用".to_string(),
@@ -1345,7 +1367,6 @@ fn fill_craft(snap: &mut Snapshot, src: &SnapSources, store: &ObjectStore) {
                     num_available,
                     reagents: format_reagents(d, src.items.as_deref()),
                     difficulty,
-                    is_header: false,
                 })
             })
             .collect();
@@ -1402,15 +1423,14 @@ fn fill_craft(snap: &mut Snapshot, src: &SnapSources, store: &ObjectStore) {
                 num_available,
                 reagents: format_reagents(d, src.items.as_deref()),
                 difficulty,
-                is_header: false,
             })
         })
         .collect();
     snap.craft = craft_rows_grouped_by_skill_up(recipes);
 }
 
-/// Group recipes under 橙 / 黄 / 绿 / 灰 headers; within a band, name ascending.
-/// Band order is skill-up chance descending (Optimal → Trivial).
+/// Sort recipes by skill-up band (Optimal → Trivial), then name ascending.
+/// Band is shown by recipe-name colour only — no colour-name headers.
 fn craft_rows_grouped_by_skill_up(mut recipes: Vec<CraftRow>) -> Vec<CraftRow> {
     recipes.sort_by(|a, b| {
         a.difficulty
@@ -1418,23 +1438,8 @@ fn craft_rows_grouped_by_skill_up(mut recipes: Vec<CraftRow>) -> Vec<CraftRow> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.spell_id.cmp(&b.spell_id))
     });
-    let mut out = Vec::with_capacity(recipes.len().saturating_add(4));
-    let mut last: Option<CraftDifficulty> = None;
-    for row in recipes {
-        if last != Some(row.difficulty) {
-            last = Some(row.difficulty);
-            out.push(CraftRow {
-                name: row.difficulty.group_label().to_string(),
-                difficulty: row.difficulty,
-                is_header: true,
-                ..Default::default()
-            });
-        }
-        out.push(row);
-    }
-    // Cap includes headers so hit-index lists stay bounded.
-    out.truncate(64);
-    out
+    recipes.truncate(64);
+    recipes
 }
 
 /// Stock `TradeSkillTypeColor` band from the recipe's `SkillLineAbility` trivial ranks.
@@ -1499,6 +1504,29 @@ fn craft_row_num_available(
     } else {
         num
     }
+}
+
+/// First consumed reagent's bag stack for the action-bar corner count (product UI).
+///
+/// `(count, show)` — `show` when the spell lists a reagent; `count` is that item's mask-0 bag
+/// total (Light Feather for Slow Fall). Totems are tools, not shown.
+fn spell_reagent_bag_count(
+    spell: Option<&SpellDisplay>,
+    me: Option<&ObjectStore>,
+    objects: &crate::net::Objects<'_, '_>,
+) -> (u32, bool) {
+    use crate::ui_items::{count_of, InventoryScope};
+
+    let Some(d) = spell else {
+        return (0, false);
+    };
+    let Some((entry, _)) = d.reagents.iter().copied().find(|&(e, n)| e != 0 && n != 0) else {
+        return (0, false);
+    };
+    let count = me
+        .map(|s| count_of(&s.0, objects, entry, InventoryScope::DEFAULT))
+        .unwrap_or(0);
+    (count, true)
 }
 
 /// Enough bag reagents and required tools (totems) to craft once — matches tradeskill counts.
@@ -1860,6 +1888,9 @@ fn action_face(src: &SnapSources, slot: u8, me: Option<&ObjectStore>) -> ActionS
             };
             let cd = cooldown_frac(src, btn.action, 0, spell_def, now);
             let in_range = spell_def.and_then(|d| spell_in_range(src, d));
+            // Product: reagent spells (Slow Fall / Light Feather, …) show bag count — stock
+            // ActionButton hides SPELL counts (`IsConsumableAction` is item-only).
+            let (count, show_count) = spell_reagent_bag_count(spell_def, me, &src.objects);
             ActionSlot {
                 icon,
                 name: spell_def.map(|d| d.name.clone()).unwrap_or_default(),
@@ -1868,8 +1899,8 @@ fn action_face(src: &SnapSources, slot: u8, me: Option<&ObjectStore>) -> ActionS
                 in_range,
                 cooldown: cd,
                 pressed: false,
-                count: 0,
-                show_count: false,
+                count,
+                show_count,
                 spell_id: btn.action,
                 item_entry: 0,
             }
@@ -2808,10 +2839,11 @@ fn item_subclass_label(t: &benilla_protocol::messages::ItemInfo) -> Option<&'sta
     })
 }
 
-/// Append「装备后」stat deltas and「当前装备」blocks (ShoppingTooltip style).
+/// Append「装备后」stat deltas and a hairline + worn-item block (ShoppingTooltip style).
 ///
-/// Worn piece names end with「（当前）」. If the hovered template is already worn in a matching
-/// slot, the hovered name itself gets「（当前）」and that slot is skipped.
+/// The `|hr` tip marker paints as a rule before the worn piece. Worn names end with「（当前）」.
+/// If the hovered template is already worn in a matching slot, the hovered name itself gets
+/// 「（当前）」and that slot is skipped.
 pub(super) fn with_equip_compare(
     hovered_entry: u32,
     hovered: &benilla_protocol::messages::ItemInfo,
@@ -2878,8 +2910,7 @@ pub(super) fn with_equip_compare(
                 lines.push("装备后".into());
                 lines.extend(deltas);
             }
-            lines.push(String::new());
-            lines.push("当前装备".into());
+            lines.push("|hr".into());
             if let Some(worn) = worn.as_ref() {
                 lines.extend(item_tooltip_lines(
                     worn,
@@ -3421,7 +3452,7 @@ mod craft_group_tests {
     }
 
     #[test]
-    fn recipes_group_by_skill_up_chance_descending() {
+    fn recipes_sort_by_skill_up_chance_descending() {
         let rows = craft_rows_grouped_by_skill_up(vec![
             recipe("灰乙", CraftDifficulty::Trivial, 3),
             recipe("橙甲", CraftDifficulty::Optimal, 1),
@@ -3433,13 +3464,13 @@ mod craft_group_tests {
         assert_eq!(
             labels,
             [
-                "橙色", "橙乙", "橙甲", // Optimal header + name asc
-                "黄色", "黄丙",
-                "绿色", "绿丁",
-                "灰色", "灰乙",
+                "橙乙", "橙甲", // Optimal, name asc
+                "黄丙", // Medium
+                "绿丁", // Easy
+                "灰乙", // Trivial
             ]
         );
-        assert!(rows[0].is_header && rows[0].spell_id == 0);
-        assert!(!rows[1].is_header && rows[1].spell_id == 2);
+        assert_eq!(rows[0].spell_id, 2);
+        assert_eq!(rows[1].spell_id, 1);
     }
 }

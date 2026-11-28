@@ -353,7 +353,10 @@ fn dungeon_progress_chip(frame: &mut Frame, state: &UiState, snap: &Snapshot, y:
     }
 }
 
-/// Compact Adapta HP strip hanging from the projected overhead point (no hit target).
+/// Compact Adapta HP strip above the projected overhead point (no hit target).
+///
+/// Stock V-plates hang *down* from this point and replace the name; we keep the
+/// floating name, so the bar sits *above* it (y-down: smaller y).
 fn target_overhead(frame: &mut Frame, snap: &Snapshot) {
     let Some(oh) = &snap.target_overhead else {
         return;
@@ -364,7 +367,8 @@ fn target_overhead(frame: &mut Frame, snap: &Snapshot) {
     let c = cell(snap);
     let w = (18.0 * c).clamp(120.0, 200.0);
     let h = (1.6 * c).clamp(12.0, 18.0);
-    let r = Rect::new(oh.x - w * 0.5, oh.y, w, h);
+    let gap = 4.0;
+    let r = Rect::new(oh.x - w * 0.5, oh.y - h - gap, w, h);
     let z = Z_HUD + 40;
     let frac = (oh.health / oh.health_max).clamp(0.0, 1.0);
     frame.backdrop(r, z, tokens::UNIT_BG, tokens::BORDER, tokens::UF_BORDER);
@@ -1135,7 +1139,7 @@ fn paint_action_slot(
                     [0.0, 0.0, 0.0, 0.55],
                 );
             }
-            // Consumable / ammo count (bottom-right); hotkeys stay top-left.
+            // Consumable / ammo / spell-reagent count (bottom-right); hotkeys stay top-left.
             if a.show_count {
                 frame.label_outlined(
                     Rect::new(r.x, r.bottom() - 12.0, r.w - 2.0, 12.0),
@@ -1226,13 +1230,16 @@ fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
     let main_w = 12.0 * slot + 11.0 * gap;
     let ax = (snap.screen_w - main_w) * 0.5;
     let xp_h = 4.0;
+    let bar = Rect::new(ax, cluster_top - xp_h - 2.0, main_w, xp_h);
     // Thin green line across main + 主上 width.
-    frame.bar(
-        Rect::new(ax, cluster_top - xp_h - 2.0, main_w, xp_h),
-        Z_BARS + 10,
-        xp_frac,
-        tokens::XP,
-    );
+    frame.bar(bar, Z_BARS + 10, xp_frac, tokens::XP);
+    // 4px strip is hard to aim — pad the hit upward only (chat/action stay clear below).
+    let hit_pad = 4.0;
+    frame.hits.push(crate::quad::Hit {
+        id: id::XP_BAR,
+        rect: Rect::new(bar.x, bar.y - hit_pad, bar.w, bar.h + hit_pad),
+        z: Z_BARS + 10,
+    });
     if let Some(name) = &snap.cast_name {
         // Same face size as panel list rows (merchant / craft / spellbook).
         let icon_sz = crate::chrome::list_row::ICON;
