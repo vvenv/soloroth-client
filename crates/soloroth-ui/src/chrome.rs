@@ -169,8 +169,7 @@ pub fn paint_chrome(
     let z = state.panel_z(key);
     state.panel_paint_z = z;
     state.panel_seats.push((key.to_string(), r, z));
-    // Opaque plate: empty body must win over lower panels' controls (and the world).
-    // Chrome / content use z+N so they still beat this.
+    // Plate at base z (PANEL_ALPHA may show the world / HUD through). Chrome / content use z+N.
     frame.hits.push(Hit {
         id: id::PANEL_BODY,
         rect: r,

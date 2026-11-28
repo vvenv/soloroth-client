@@ -323,10 +323,7 @@ pub const GM_BTNS: &[GmBtn] = &[
     GmBtn { zh: "+100金", cmd: ".modify money 1000000" },
     GmBtn { zh: "+1级", cmd: ".levelup 1" },
     GmBtn { zh: "+5级", cmd: ".levelup 5" },
-    GmBtn { zh: "经验全", cmd: ".xprate 1" },
-    GmBtn { zh: "经验半", cmd: ".xprate 0.5" },
-    GmBtn { zh: "经验停", cmd: ".xprate 0" },
-    GmBtn { zh: "杀死目标", cmd: ".die" },
+    GmBtn { zh: "杀死", cmd: ".die" },
     GmBtn { zh: "坐标", cmd: ".gps" },
     GmBtn { zh: "召回", cmd: ".recall" },
 ];
@@ -335,11 +332,11 @@ pub const GM_BTNS: &[GmBtn] = &[
 #[derive(Clone, Copy, Debug)]
 pub struct GmSection { pub zh: &'static str, pub start: usize, pub end: usize }
 pub const GM_SECTIONS: &[GmSection] = &[
-    GmSection { zh: "GM", start: 0, end: 4 },
+    GmSection { zh: "常规", start: 0, end: 4 },
     GmSection { zh: "作弊", start: 4, end: 11 },
     GmSection { zh: "角色", start: 11, end: 18 },
-    GmSection { zh: "速率", start: 18, end: 28 },
-    GmSection { zh: "杂项", start: 28, end: 31 },
+    GmSection { zh: "速率", start: 18, end: 25 },
+    GmSection { zh: "杂项", start: 25, end: 28 },
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -348,20 +345,11 @@ pub const BOTS_BTNS: &[SayBtn] = &[
     SayBtn { zh: "两人", cmd: ".bots fill 2" },
     SayBtn { zh: "三人", cmd: ".bots fill 3" },
     SayBtn { zh: "解散", cmd: ".bots dismiss" },
-    SayBtn { zh: "职责自动", cmd: ".bots role auto" },
-    SayBtn { zh: "我是坦克", cmd: ".bots role tank" },
-    SayBtn { zh: "我是治疗", cmd: ".bots role healer" },
-    SayBtn { zh: "我是输出", cmd: ".bots role dps" },
-    SayBtn { zh: "副本自动补队", cmd: ".bots auto on" },
-    SayBtn { zh: "关闭自动补队", cmd: ".bots auto off" },
-    SayBtn { zh: "查询状态", cmd: ".bots status" },
 ];
 
 pub const FARM_BTNS: &[SayBtn] = &[
-    SayBtn { zh: "全能挂机", cmd: ".solo all" },
-    SayBtn { zh: "半自动", cmd: ".solo fight" },
-    SayBtn { zh: "自动打怪", cmd: ".solo grind" },
-    SayBtn { zh: "自动钓鱼", cmd: ".solo fish" },
-    SayBtn { zh: "自动采集", cmd: ".solo gather" },
+    SayBtn { zh: "自动", cmd: ".solo all" },
+    SayBtn { zh: "钓鱼", cmd: ".solo fish" },
+    SayBtn { zh: "采集", cmd: ".solo gather" },
     SayBtn { zh: "停止", cmd: ".solo stop" },
 ];

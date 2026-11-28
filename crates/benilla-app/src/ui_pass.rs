@@ -174,6 +174,13 @@ pub(crate) struct UiQuads {
 pub(crate) mod overlay_z {
     /// Floating combat, XP and honor numbers, drawn by the client in the world scene under all UI.
     pub(crate) const WORLD_TEXT: u128 = 0;
+
+    /// Native soloroth-ui `layer_z` → draw key. Monotonic in `layer_z` (stays in the low word
+    /// under FrameXML). Do not OR a mask that overlaps the `<< 40` field — that used to make
+    /// HUD auras (~106) sort above a single panel (~200).
+    pub(crate) fn native_layer(layer_z: u32) -> u128 {
+        u128::from(layer_z) << 40
+    }
 }
 
 /// Clear the append lane at the top of the [`UiQuadAppend`] window, before every appender.
@@ -1241,6 +1248,21 @@ fn rebuild_ui_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_layer_keys_are_monotonic_in_layer_z() {
+        // HUD aura (~106) must sort under a single panel (~200). The old
+        // `| 0xA000_0000_0000` OR inverted those two.
+        assert!(overlay_z::native_layer(100) < overlay_z::native_layer(150));
+        assert!(overlay_z::native_layer(106) < overlay_z::native_layer(200));
+        assert!(overlay_z::native_layer(200) < overlay_z::native_layer(250));
+        let mut prev = 0u128;
+        for z in [80u32, 90, 100, 106, 120, 150, 200, 253, 8000] {
+            let k = overlay_z::native_layer(z);
+            assert!(k > prev, "z={z} key not after previous");
+            prev = k;
+        }
+    }
 
     /// The rebuild in isolation: real resources, no renderer.
     fn rebuild_app() -> App {

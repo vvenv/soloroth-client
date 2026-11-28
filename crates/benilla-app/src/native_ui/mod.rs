@@ -60,7 +60,7 @@ use crate::ui_loot::LootState;
 use loot_fx::NativeLootFx;
 use crate::ui_bank::BankOpen;
 use crate::ui_merchant::MerchantOpen;
-use crate::ui_pass::{UiQuad, UiQuadAppend, UiQuads, UvRect};
+use crate::ui_pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
 use crate::ui_script::{NativeUiHits, PlayerUiClickConsumed, PlayerUiHover, UiKeyboardCapture};
 use crate::ui_text::{layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
 use crate::ui_trainer::TrainerOpen;
@@ -760,7 +760,7 @@ fn seat_native_paperdoll(
         (well.h * dpi).round().max(1.0) as u32,
     );
     // Same z band as the well chrome (Z+3 = 253); slots at Z+4 draw above the model edges.
-    let z_key = (u128::from(253_u32) << 40) | 0xA000_0000_0000;
+    let z_key = overlay_z::native_layer(253);
     let handle = FrameHandle::native_paperdoll();
     requests.insert(
         handle,
@@ -877,7 +877,7 @@ fn seat_native_inspect(
         (well.w * dpi).round().max(1.0) as u32,
         (well.h * dpi).round().max(1.0) as u32,
     );
-    let z_key = (u128::from(253_u32) << 40) | 0xA000_0000_0000;
+    let z_key = overlay_z::native_layer(253);
     let handle = FrameHandle::native_inspect();
     requests.insert(
         handle,
@@ -954,7 +954,7 @@ fn seat_native_minimap(
     let seat = soloroth_ui::hud::minimap_seat(w);
     let mm = Rect::new(seat.x, seat.y, seat.x + seat.w, seat.y + seat.h);
     // Chrome in soloroth-ui uses z≈90; tiles sit just above that hole.
-    let z = (u128::from(91_u32) << 40) | 0xA000_0000_0000;
+    let z = overlay_z::native_layer(91);
     widget.0 = Some(MinimapSlot {
         rect: mm,
         z,
@@ -1606,7 +1606,7 @@ fn native_paint(
             )
             .raw()
         } else {
-            (u128::from(layer_z) << 40) | 0xA000_0000_0000
+            overlay_z::native_layer(layer_z)
         }
     };
 

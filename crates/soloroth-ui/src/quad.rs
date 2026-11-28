@@ -124,11 +124,14 @@ impl Frame {
     }
 
     pub fn border_box_w(&mut self, rect: Rect, z: u32, fill: [f32; 4], border: [f32; 4], width: f32) {
-        self.fill(rect, z, border);
-        self.fill(rect.inset(width), z + 1, fill);
+        let inner = rect.inset(width);
+        self.border_ring(rect, inner, z, border);
+        self.fill(inner, z + 1, fill);
     }
 
     /// pfUI CreateBackdrop: content rect, border expands **outside**.
+    /// Border is a ring only — a full opaque outer fill would bury `fill`'s alpha
+    /// (PANEL_ALPHA would only tint against black, never the world / HUD).
     pub fn backdrop(
         &mut self,
         content: Rect,
@@ -138,8 +141,31 @@ impl Frame {
         border_w: f32,
     ) {
         let outer = content.outset(border_w);
-        self.fill(outer, z, border);
+        self.border_ring(outer, content, z, border);
         self.fill(content, z + 1, fill);
+    }
+
+    /// Four edge strips between `outer` and `inner` (no fill of the hole).
+    fn border_ring(&mut self, outer: Rect, inner: Rect, z: u32, color: [f32; 4]) {
+        let top_h = (inner.y - outer.y).max(0.0);
+        if top_h > 0.0 {
+            self.fill(Rect::new(outer.x, outer.y, outer.w, top_h), z, color);
+        }
+        let bot_h = (outer.bottom() - inner.bottom()).max(0.0);
+        if bot_h > 0.0 {
+            self.fill(Rect::new(outer.x, inner.bottom(), outer.w, bot_h), z, color);
+        }
+        let side_h = inner.h.max(0.0);
+        if side_h > 0.0 {
+            let left_w = (inner.x - outer.x).max(0.0);
+            if left_w > 0.0 {
+                self.fill(Rect::new(outer.x, inner.y, left_w, side_h), z, color);
+            }
+            let right_w = (outer.right() - inner.right()).max(0.0);
+            if right_w > 0.0 {
+                self.fill(Rect::new(inner.right(), inner.y, right_w, side_h), z, color);
+            }
+        }
     }
 
     /// Soft drop under a panel (Adapta often has shadow off; keep subtle).
@@ -302,5 +328,36 @@ impl Frame {
     /// Legacy solid bar (XP/cast when texture optional); prefers textured fill.
     pub fn bar(&mut self, rect: Rect, z: u32, frac: f32, fill: [f32; 4]) {
         self.status_bar(rect, z, frac, fill);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backdrop_fill_alpha_is_not_buried_under_opaque_border() {
+        let mut frame = Frame::default();
+        let content = Rect::new(10.0, 20.0, 100.0, 80.0);
+        let fill = [0.05, 0.15, 0.15, 0.75];
+        let border = [0.0, 0.0, 0.0, 1.0];
+        frame.backdrop(content, 10, fill, border, 2.0);
+
+        // Centre of the content must only be covered by the translucent fill, not by border.
+        let cx = content.x + content.w * 0.5;
+        let cy = content.y + content.h * 0.5;
+        let covering: Vec<_> = frame
+            .quads
+            .iter()
+            .filter(|q| q.rect.contains(cx, cy))
+            .collect();
+        assert_eq!(covering.len(), 1, "only the fill covers the content centre");
+        assert_eq!(covering[0].color, fill);
+        assert_eq!(covering[0].z, 11);
+
+        // Border ring still exists around the outside.
+        assert!(frame.quads.iter().any(|q| {
+            q.color == border && q.rect.contains(content.x - 1.0, content.y - 1.0)
+        }));
     }
 }

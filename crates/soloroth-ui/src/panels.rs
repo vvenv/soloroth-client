@@ -760,7 +760,7 @@ fn paint_craft(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         base.to_string()
     };
     // Height from page size — fixed 520 left the 12th row past the shell.
-    let h = LIST_TOP + VIS as f32 * ROW_H + 12.0;
+    let h = LIST_TOP + VIS as f32 * ROW_H + 8.0;
     let r = panel_shell_size(frame, state, snap, "craft", &title, crate::chrome::width::L, h);
     // ☐材料齐备 left of ‹ › (title strip).
     paint_craft_have_mats(frame, state, r);
@@ -877,7 +877,7 @@ fn paint_craft_row(
     const ICON_PAD: f32 = crate::chrome::list_row::ICON_PAD;
     const TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
     let btn_y = rr.y + (rr.h - BTN_H) * 0.5;
-    let x_all = rr.right() - ALL_W - 2.0;
+    let x_all = rr.right() - ALL_W - 8.0;
     let x_craft = x_all - GAP - CRAFT_W;
     let x_up = x_craft - GAP - STEP_W;
     let x_qty = x_up - GAP - QTY_W;
@@ -1504,7 +1504,7 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         .unwrap_or(7)
         .max(1);
     let want_h = CHROME_H + CANVAS_PAD + max_tier as f32 * pitch;
-    let panel_h = want_h.min((snap.screen_h * 0.88).max(360.0)).max(360.0);
+    let panel_h = want_h.min(snap.screen_h * 0.88).max(360.0);
     // Unused points in the title (same rhythm as craft「专业（rank/max）」).
     let title = format!("天赋（{}）", snap.talent_points);
     let r = panel_shell_size(frame, state, snap, "talents", &title, panel_w, panel_h);

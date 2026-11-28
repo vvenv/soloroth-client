@@ -188,47 +188,66 @@ fn paint_say_grid(
 
 fn paint_gm(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // All sections on one page; former tab labels are group titles.
+    // Insets match craft / chrome::PAD (TITLE_H+PAD top, PAD sides, +8 bottom).
     const COLS: usize = 4;
     const HDR_H: f32 = 18.0;
     const ROW_H: f32 = 30.0;
+    const BTN_H: f32 = 26.0;
     const SEC_GAP: f32 = 6.0;
-    let mut body = 8.0_f32;
-    for s in product::GM_SECTIONS {
+    const COL_GAP: f32 = 4.0;
+    let mut body = 0.0_f32;
+    let n_sec = product::GM_SECTIONS.len();
+    for (i, s) in product::GM_SECTIONS.iter().enumerate() {
         let count = s.end.saturating_sub(s.start).min(product::GM_BTNS.len().saturating_sub(s.start));
         let rows_n = (count + COLS - 1) / COLS;
-        body += HDR_H + rows_n as f32 * ROW_H + SEC_GAP;
+        body += HDR_H * 1.5;
+        if rows_n > 0 {
+            body += (rows_n - 1) as f32 * ROW_H + BTN_H;
+        }
+        if i + 1 < n_sec {
+            body += SEC_GAP;
+        }
     }
-    let h = (crate::chrome::TITLE_H + 8.0 + body + 8.0).min(snap.screen_h * 0.85);
+    let h = (crate::chrome::TITLE_H + crate::chrome::PAD + body + 8.0).min(snap.screen_h * 0.85);
     let r = shell(frame, state, snap, "gm", "GM 工具", crate::chrome::width::XL, h);
 
-    let bw = (r.w - 28.0) / COLS as f32;
-    let mut y = crate::chrome::after_title(r);
-    for s in product::GM_SECTIONS {
+    let cx = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+    let col_w = ((cw - (COLS - 1) as f32 * COL_GAP) / COLS as f32).max(40.0);
+    let mut y = r.y + crate::chrome::TITLE_H + crate::chrome::PAD;
+    for (i, s) in product::GM_SECTIONS.iter().enumerate() {
         let end = s.end.min(product::GM_BTNS.len());
         let start = s.start.min(end);
         frame.label(
-            Rect::new(r.x + 12.0, y, r.w - 24.0, HDR_H),
+            Rect::new(cx, y, cw, HDR_H),
             state.panel_paint_z + 3,
             s.zh.to_string(),
             12.0,
             tokens::TITLE,
             Align::Left,
         );
-        y += HDR_H;
+        y += HDR_H * 1.5;
         for (j, b) in product::GM_BTNS[start..end].iter().enumerate() {
             let c = j % COLS;
             let row = j / COLS;
             let br = Rect::new(
-                r.x + 10.0 + c as f32 * bw,
+                cx + c as f32 * (col_w + COL_GAP),
                 y + row as f32 * ROW_H,
-                bw - 4.0,
-                26.0,
+                col_w,
+                BTN_H,
             );
             let hid = HitId(phit::GM.0 + (start + j) as u32);
             frame.button(hid, br, state.panel_paint_z + 4, b.zh, state.hover == Some(hid));
         }
         let rows_n = ((end - start) + COLS - 1) / COLS;
-        y += rows_n as f32 * ROW_H + SEC_GAP;
+        y += if rows_n > 0 {
+            (rows_n - 1) as f32 * ROW_H + BTN_H
+        } else {
+            0.0
+        };
+        if i + 1 < n_sec {
+            y += SEC_GAP;
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 # Rust build artifacts
 /target/
+# rust-analyzer (`.vscode/settings.json` → `cargo.targetDir`) — keep off SCM
+/target-ra/
 **/*.rs.bk
 # Cargo.lock IS committed (this workspace produces binaries).
 
