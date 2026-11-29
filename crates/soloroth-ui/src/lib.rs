@@ -274,8 +274,10 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
     if id == id::XP_BAR {
         return xp_bar_tooltip(snap);
     }
+    // Farm trigger: tooltip only while a session is active (mode / radius / time / kills / copper).
+    // Inactive trigger shows nothing — the chevron alone signals the dropdown.
     if id == id::FARM_DROPDOWN {
-        return farm_trigger_tooltip(snap);
+        return farm_active_tooltip(snap);
     }
     // Command-strip tips: name + default hotkey (matches `input::key` / host forwards).
     const STRIP: &[(u32, &str)] = &[
@@ -322,12 +324,12 @@ fn xp_bar_tooltip(snap: &Snapshot) -> Option<String> {
     Some(tip)
 }
 
-/// Top-center farm trigger hover: mode, radius, elapsed time, kills, copper.
-/// Inactive: hint to pick a mode from the dropdown.
-fn farm_trigger_tooltip(snap: &Snapshot) -> Option<String> {
+/// Farm trigger hover while a session is active: mode, radius, elapsed time, kills, copper.
+/// Returns `None` when idle — the trigger then shows no tooltip (see `hud::farm_bar`).
+fn farm_active_tooltip(snap: &Snapshot) -> Option<String> {
     let f = &snap.farm;
     if !f.active {
-        return Some("挂机".into());
+        return None;
     }
     let mut tip = format!(
         "挂机\n模式：{}",

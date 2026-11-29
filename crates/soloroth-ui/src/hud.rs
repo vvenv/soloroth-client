@@ -167,7 +167,7 @@ pub fn paint_drag_ghost(frame: &mut Frame, state: &UiState) {
         uv: Some(tokens::ICON_CROP),
         text: None,
         corners: None,
-        });
+    });
 }
 
 /// Drop the context menu if the target it named is gone / swapped.
@@ -204,7 +204,7 @@ fn ach_toast(frame: &mut Frame, snap: &Snapshot) {
         uv: Some(tokens::ICON_CROP),
         text: None,
         corners: None,
-        });
+    });
     frame.label_outlined(
         Rect::new(content.x + 48.0, content.y + 4.0, content.w - 56.0, 16.0),
         383,
@@ -261,7 +261,7 @@ fn track_buttons(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
                 uv: Some(tokens::ICON_CROP),
                 text: None,
                 corners: None,
-                });
+            });
         }
         frame.hits.push(crate::quad::Hit {
             id: hid,
@@ -764,7 +764,7 @@ fn paint_unit_auras(
                     uv: Some(tokens::ICON_CROP),
                     text: None,
                     corners: None,
-                    });
+                });
             }
             // Duration pie: darken from the top as time runs out.
             if a.remaining_frac > 0.02 && a.remaining_frac < 0.98 {
@@ -829,12 +829,12 @@ mod aura_remaining_tests {
 }
 
 /// Top-center farm dropdown: compact icon trigger (always visible) + option list when open.
-/// Detailed stats (radius / elapsed / kills / copper) move to a hover tooltip — see
-/// [`crate::lib::hover_tooltip`]'s `FARM_DROPDOWN` branch.
+/// Hover tooltip shows stats only while a session is active; idle shows nothing
+/// (see [`crate::lib::farm_active_tooltip`]).
 fn farm_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     let f = &snap.farm;
-    // Square icon-sized trigger; narrower than the old text label.
-    let size = 28.0;
+    // Small square trigger; the old 28px block crowded the top-center edge.
+    let size = 20.0;
     let r = Rect::new((snap.screen_w - size) * 0.5, 8.0, size, size);
     let content = r.inset(tokens::UF_BORDER);
     frame.backdrop_shadow(content, Z_HUD + 39, tokens::UF_BORDER);
@@ -847,7 +847,7 @@ fn farm_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     );
 
     // Icon: same `Ability_Rogue_Sprint` glyph used by the old strip button.
-    let icon_rect = r.inset(2.0);
+    let icon_rect = r.inset(1.5);
     frame.quads.push(crate::quad::Quad {
         rect: icon_rect,
         z: Z_HUD + 41,
@@ -856,15 +856,15 @@ fn farm_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         uv: Some(tokens::ICON_CROP),
         text: None,
         corners: None,
-        });
+    });
     // Tiny chevron under the icon keeps the dropdown discoverable.
     let open = state.farm_open;
     let chevron = if open { "▴" } else { "▾" };
     frame.label_outlined(
-        Rect::new(r.x, r.bottom() - 12.0, r.w, 12.0),
+        Rect::new(r.x, r.bottom() - 9.0, r.w, 9.0),
         Z_HUD + 42,
         chevron,
-        9.0,
+        7.5,
         tokens::TEXT_DIM,
         Align::Center,
     );
@@ -1175,7 +1175,7 @@ fn paint_action_slot(
                 uv: Some(tokens::ICON_CROP),
                 text: None,
                 corners: None,
-                });
+            });
             if a.oom {
                 frame.fill(face_r, Z_BARS + 2, [0.2, 0.35, 0.75, 0.35]);
             }
@@ -1329,7 +1329,7 @@ fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
                 uv: Some(tokens::ICON_CROP),
                 text: None,
                 corners: None,
-                });
+            });
         }
         let pad = 4.0;
         let font = 12.0;
@@ -1577,7 +1577,7 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                     uv: Some(tokens::ICON_CROP),
                     text: None,
                     corners: None,
-                    });
+                });
             }
             if s.count > 1 {
                 frame.label_outlined(
