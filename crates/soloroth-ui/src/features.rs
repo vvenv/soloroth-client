@@ -15,7 +15,7 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // Esc still opens the game menu; 「菜单」left the strip for 「银行」.
     // Icons must stay distinct at action-bar size: no second coin next to 银行,
     // no second bag next to 背包, no literal seal for 宠物.
-    let buttons: [(HitId, &str, &str); 14] = [
+    let buttons: [(HitId, &str, &str); 12] = [
         (id::TOGGLE_BAGS, "INV_Misc_Bag_08", "背包"),
         (id::CMD_BANK, "INV_Misc_Coin_01", "银行"),
         (id::TOGGLE_CHARACTER, "INV_Chest_Chain", "角色"),
@@ -27,8 +27,6 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         (id::CMD_ITEMS, "INV_Crate_01", "物品"),
         (id::CMD_COMPANIONS, "INV_Box_PetCarrier_01", "宠物"),
         (id::CMD_GM, "INV_Misc_Wrench_01", "GM"),
-        (id::CMD_BOTS, "Spell_Holy_PrayerOfHealing", "组队"),
-        (id::CMD_FARM, "Ability_Rogue_Sprint", "挂机"),
         (id::CMD_DUNGEON, "INV_Misc_Key_03", "副本"),
     ];
     let per_row = buttons.len() / 2;
@@ -54,28 +52,6 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 
     if state.dungeon_open {
         paint_dungeon(frame, state, snap);
-    }
-    if state.bots_open {
-        paint_say_grid(
-            frame,
-            state,
-            snap,
-            "bots",
-            "组队",
-            product::BOTS_BTNS,
-            phit::BOTS,
-        );
-    }
-    if state.farm_open {
-        paint_say_grid(
-            frame,
-            state,
-            snap,
-            "farm",
-            "挂机",
-            product::FARM_BTNS,
-            phit::FARM,
-        );
     }
     if state.teleport_open {
         paint_tele(frame, state, snap);
@@ -130,8 +106,6 @@ fn strip_open(state: &UiState, hid: HitId) -> bool {
         id::CMD_ITEMS => state.items_open,
         id::CMD_COMPANIONS => state.companions_open,
         id::CMD_GM => state.gm_open,
-        id::CMD_BOTS => state.bots_open,
-        id::CMD_FARM => state.farm_open,
         id::CMD_DUNGEON => state.dungeon_open,
         id::CMD_ACHIEVE => state.achievements_open,
         _ => false,
@@ -148,42 +122,6 @@ fn shell(
     h: f32,
 ) -> Rect {
     crate::chrome::paint_shell(frame, state, snap, key, title, w, h, 0.22)
-}
-
-fn paint_say_grid(
-    frame: &mut Frame,
-    state: &mut UiState,
-    snap: &Snapshot,
-    key: &str,
-    title: &str,
-    rows: &[product::SayBtn],
-    base: HitId,
-) {
-    let cols = 2usize;
-    let rows_n = (rows.len() + cols - 1) / cols;
-    let r = shell(
-        frame,
-        state,
-        snap,
-        key,
-        title,
-        crate::chrome::width::S,
-        40.0 + rows_n as f32 * 34.0 + 16.0,
-    );
-    let bw = (r.w - 36.0) / cols as f32;
-    for (i, b) in rows.iter().enumerate() {
-        let c = i % cols;
-        let row = i / cols;
-        let br = Rect::new(
-            r.x + 12.0 + c as f32 * (bw + 4.0),
-            r.y + 40.0 + row as f32 * 34.0,
-            bw - 4.0,
-            30.0,
-        );
-        let hid = HitId(base.0 + i as u32);
-        // Uniform Adapta button height across bots / farm grids.
-        frame.button(hid, br, state.panel_paint_z + 4, b.zh, state.hover == Some(hid));
-    }
 }
 
 fn paint_gm(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
@@ -208,13 +146,14 @@ fn paint_gm(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             body += SEC_GAP;
         }
     }
-    let h = (crate::chrome::TITLE_H + crate::chrome::PAD + body + 8.0).min(snap.screen_h * 0.85);
+    let h = (crate::chrome::TITLE_H + crate::chrome::BAND_GAP + body + crate::chrome::BAND_GAP)
+        .min(snap.screen_h * 0.85);
     let r = shell(frame, state, snap, "gm", "GM 工具", crate::chrome::width::XL, h);
 
     let cx = crate::chrome::content_x(r);
     let cw = crate::chrome::content_w(r);
     let col_w = ((cw - (COLS - 1) as f32 * COL_GAP) / COLS as f32).max(40.0);
-    let mut y = r.y + crate::chrome::TITLE_H + crate::chrome::PAD;
+    let mut y = r.y + crate::chrome::TITLE_H + crate::chrome::BAND_GAP;
     for (i, s) in product::GM_SECTIONS.iter().enumerate() {
         let end = s.end.min(product::GM_BTNS.len());
         let start = s.start.min(end);
@@ -253,18 +192,19 @@ fn paint_gm(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 
 fn paint_dungeon_map_body(frame: &mut Frame, state: &UiState, snap: &Snapshot, r: Rect) {
     let atlas = resolve_atlas(state, snap);
-    let body_top = crate::chrome::after_title(r) + 28.0;
+    let body_top = crate::chrome::after_title(r) + crate::chrome::BAND_GAP;
     let tool_y = body_top;
     let legend_w = 240.0;
-    let map_top = tool_y + 28.0;
-    let map_h = (r.bottom() - map_top - 12.0).max(180.0);
+    // Tool row is TOOL_H tall; a half-band gap then opens to the map canvas.
+    let map_top = tool_y + crate::chrome::TOOL_H + crate::chrome::BAND_GAP * 0.5;
+    let map_h = (r.bottom() - map_top - crate::chrome::BAND_GAP).max(180.0);
     let plot = Rect::new(
         crate::chrome::content_x(r),
         map_top,
-        crate::chrome::content_w(r) - legend_w - 8.0,
+        crate::chrome::content_w(r) - legend_w - crate::chrome::BAND_GAP,
         map_h,
     );
-    let legend = Rect::new(plot.right() + 8.0, map_top, legend_w, map_h);
+    let legend = Rect::new(plot.right() + crate::chrome::BAND_GAP, map_top, legend_w, map_h);
 
     // Current wing name + 进 / 重置 for the selected Atlas map.
     if let Some(m) = atlas {
@@ -301,7 +241,8 @@ fn paint_dungeon_map_body(frame: &mut Frame, state: &UiState, snap: &Snapshot, r
             texture: Some(m.texture()),
             uv: None,
             text: None,
-        });
+            corners: None,
+            });
     } else {
         frame.label(
             plot.inset(10.0),
@@ -441,7 +382,8 @@ fn paint_atlas_legend(
                         texture: Some(tokens::icon(drop.icon)),
                         uv: Some(tokens::ICON_CROP),
                         text: None,
-                    });
+                        corners: None,
+                        });
                     let name = product::items_catalog::get(drop.entry)
                         .map(|it| it.label().to_string())
                         .unwrap_or_else(|| format!("#{}", drop.entry));
@@ -1026,7 +968,8 @@ fn paint_items(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             texture: Some(tokens::icon(icon)),
             uv: Some(tokens::ICON_CROP),
             text: None,
-        });
+            corners: None,
+            });
         let star = if state.item_fav.contains(&entry) {
             "★ "
         } else {
@@ -1146,7 +1089,8 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             texture: Some(tokens::icon(c.icon)),
             uv: Some(tokens::ICON_CROP),
             text: None,
-        });
+            corners: None,
+            });
         frame.label(
             Rect::new(cx - label_w * 0.5, cr.bottom() + 2.0, label_w, name_size),
             state.panel_paint_z + 6,
@@ -1289,7 +1233,12 @@ fn paint_achievements(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     } else {
         crate::chrome::TOOL_H
     };
-    let body_y = after + if tool_h > 0.0 { tool_h + 6.0 } else { 0.0 };
+    let body_y = after
+        + if tool_h > 0.0 {
+            tool_h + crate::chrome::GAP_TIGHT + 2.0
+        } else {
+            0.0
+        };
     let body_h = (r.bottom() - crate::chrome::PAD - body_y).max(40.0);
 
     // Left category rail.
@@ -1388,7 +1337,8 @@ fn paint_achievements(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             texture: Some(tokens::icon(a.icon)),
             uv: Some(tokens::ICON_CROP),
             text: None,
-        });
+            corners: None,
+            });
 
         let (done, need) = ach_done_total(snap, a);
         let prog = if earned {
@@ -1503,7 +1453,7 @@ fn paint_ach_overview(frame: &mut Frame, state: &UiState, snap: &Snapshot, main:
     }
 
     // Per-category progress.
-    let mut y = hero.bottom() + 10.0;
+    let mut y = hero.bottom() + crate::chrome::BAND_GAP;
     frame.label(
         Rect::new(main.x + 4.0, y, main.w - 8.0, 16.0),
         z + 4,
@@ -1637,7 +1587,8 @@ fn paint_ach_overview(frame: &mut Frame, state: &UiState, snap: &Snapshot, main:
             texture: Some(tokens::icon(a.icon)),
             uv: Some(tokens::ICON_CROP),
             text: None,
-        });
+            corners: None,
+            });
 
         let frac = d as f32 / t.max(1) as f32;
         let text_x = icon_r.right() + TEXT_GAP;

@@ -378,8 +378,6 @@ impl UiState {
         push(self.gossip_open, "gossip");
         push(self.spellbook_open, "spellbook");
         push(self.dungeon_open, "dungeon");
-        push(self.bots_open, "bots");
-        push(self.farm_open, "farm");
         push(self.teleport_open, "teleport");
         push(self.items_open, "items");
         push(self.companions_open, "companions");
@@ -482,7 +480,9 @@ impl UiState {
                 self.dungeon_progress_open = false;
             }
             "bots" => self.bots_open = false,
-            "farm" => self.farm_open = false,
+            "farm" => {
+                // Farm dropdown is not a panel — ignore close-panel requests.
+            }
             "teleport" => {
                 self.teleport_open = false;
                 self.tele_search_focus = false;
@@ -528,7 +528,7 @@ impl UiState {
         self.craft_offset = 0;
         self.dungeon_open = false;
         self.bots_open = false;
-        self.farm_open = false;
+        // `farm_open` is the top-center dropdown, not a panel — keep it open.
         self.teleport_open = false;
         self.items_open = false;
         self.companions_open = false;
@@ -831,6 +831,13 @@ pub mod id {
     pub const UNIT_MENU_CANCEL: HitId = HitId(1516);
     pub const TALENT_SCROLL_UP: HitId = HitId(1517);
     pub const TALENT_SCROLL_DOWN: HitId = HitId(1518);
+    /// Player right-click menu: bots fill/dismiss (两人 / 三人 / 解散).
+    /// Sits between [`LOOT_BASE`] (1550+64) and [`BANK_BASE`] (1700).
+    pub const UNIT_MENU_BOTS_FILL2: HitId = HitId(1620);
+    pub const UNIT_MENU_BOTS_FILL3: HitId = HitId(1621);
+    pub const UNIT_MENU_BOTS_DISMISS: HitId = HitId(1622);
+    /// Top-center farm dropdown trigger (toggles `farm_open`).
+    pub const FARM_DROPDOWN: HitId = HitId(1623);
     /// Talent tree canvas (wheel + hover for ▲ ▼).
     pub const TALENT_CANVAS: HitId = HitId(1540);
     pub const CHAT_BOX: HitId = HitId(1519);

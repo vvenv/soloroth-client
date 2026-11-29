@@ -540,6 +540,13 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
     if state.map_menu.is_some() && id != phit::MAP_MENU_TELE && id != phit::MAP_MENU_ZOOM {
         state.map_menu = None;
     }
+    // Farm dropdown: dismiss on any click that is not the trigger or a row.
+    if state.farm_open
+        && id != id::FARM_DROPDOWN
+        && !(phit::FARM.0..phit::FARM.0 + crate::product::FARM_BTNS.len() as u32).contains(&id.0)
+    {
+        state.farm_open = false;
+    }
     match id {
         id::MODAL_ACCEPT => Action::ModalAccept,
         id::MODAL_DECLINE => Action::ModalDecline,
@@ -548,6 +555,9 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         | id::UNIT_MENU_INVITE
         | id::UNIT_MENU_FOLLOW
         | id::UNIT_MENU_RESET
+        | id::UNIT_MENU_BOTS_FILL2
+        | id::UNIT_MENU_BOTS_FILL3
+        | id::UNIT_MENU_BOTS_DISMISS
         | id::UNIT_MENU_CANCEL => unit_menu_click(state, id).unwrap_or(Action::None),
         id::SKILLS_PREV => {
             page_panel(state, "skills", -1);
@@ -637,6 +647,11 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             Action::ToggleEsc
         }
         id::FARM_STOP => Action::FarmStop,
+        id::FARM_DROPDOWN => {
+            // Toggle the top-center farm option list (does not close other panels).
+            state.farm_open = !state.farm_open;
+            Action::None
+        }
         id::DUNGEON_PROGRESS => {
             state.dungeon_progress_open = !state.dungeon_progress_open;
             Action::DungeonProgressToggle
@@ -742,16 +757,12 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             Action::OpenDungeon
         }
         id::CMD_BOTS => {
-            let on = !state.bots_open;
-            state.close_all_panels();
-            state.bots_open = on;
-            Action::OpenBots
+            // 组队 button removed from the strip; kept as a no-op for keybind back-compat.
+            Action::None
         }
         id::CMD_FARM => {
-            let on = !state.farm_open;
-            state.close_all_panels();
-            state.farm_open = on;
-            Action::OpenFarm
+            // 挂机 trigger lives at top-center (see `hud::farm_bar`); strip button is gone.
+            Action::None
         }
         id::CMD_TELEPORT => {
             let on = !state.teleport_open;
@@ -1121,7 +1132,13 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             let idx = spell_abs_index(state, snap, vis);
             Action::FeatCmd(phit::SPELL_CAST.0 + idx as u32)
         }
-        HitId(v) if (phit::BOTS.0..phit::ACH_SYNC.0 + 1).contains(&v) => Action::FeatCmd(v),
+        HitId(v) if (phit::BOTS.0..phit::ACH_SYNC.0 + 1).contains(&v) => {
+            // Farm dropdown rows: close the picker after choosing a mode.
+            if (phit::FARM.0..phit::FARM.0 + crate::product::FARM_BTNS.len() as u32).contains(&v) {
+                state.farm_open = false;
+            }
+            Action::FeatCmd(v)
+        }
         _ => Action::None,
     }
 }
@@ -1981,6 +1998,20 @@ fn unit_menu_click(state: &mut UiState, id: HitId) -> Option<Action> {
             state.unit_menu = None;
             Some(Action::DungeonResetAll)
         }
+        // Bots shortcuts live in the player right-click menu; route through FeatCmd
+        // so the host sends the matching `.bots fill / dismiss` command.
+        id::UNIT_MENU_BOTS_FILL2 => {
+            state.unit_menu = None;
+            Some(Action::FeatCmd(crate::product::hit::BOTS.0))
+        }
+        id::UNIT_MENU_BOTS_FILL3 => {
+            state.unit_menu = None;
+            Some(Action::FeatCmd(crate::product::hit::BOTS.0 + 1))
+        }
+        id::UNIT_MENU_BOTS_DISMISS => {
+            state.unit_menu = None;
+            Some(Action::FeatCmd(crate::product::hit::BOTS.0 + 2))
+        }
         id::UNIT_MENU_CANCEL => {
             state.unit_menu = None;
             Some(Action::None)
@@ -2827,8 +2858,8 @@ pub fn key_snap(state: &mut UiState, key: &str, snap: &Snapshot) -> Action {
         "j" | "J" => click(state, id::CMD_TELEPORT),
         "i" | "I" => click(state, id::CMD_ITEMS),
         "x" | "X" => click(state, id::CMD_COMPANIONS),
-        "o" | "O" => click(state, id::CMD_BOTS),
-        "h" | "H" => click(state, id::CMD_FARM),
+        "o" | "O" => Action::None,
+        "h" | "H" => click(state, id::FARM_DROPDOWN),
         "l" | "L" => click(state, id::CMD_DUNGEON),
         "g" | "G" => click(state, id::CMD_GM),
         _ => Action::None,

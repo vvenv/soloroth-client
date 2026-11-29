@@ -142,9 +142,11 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         || (id::CRAFT_ROW_BASE.0..id::CRAFT_ROW_BASE.0 + 48).contains(&id.0);
     let action_or_aura = (id::ACTION_BASE.0..id::ACTION_BASE.0 + id::ACTION_SLOT_COUNT)
         .contains(&id.0)
-        || id.0.checked_sub(id::AURA_BASE.0).is_some_and(|o| o < 128 || (160..168).contains(&o));
-    let talent_node =
-        (id::TALENT_NODE_BASE.0..id::TALENT_NODE_BASE.0 + 64).contains(&id.0);
+        || id
+            .0
+            .checked_sub(id::AURA_BASE.0)
+            .is_some_and(|o| o < 128 || (160..168).contains(&o));
+    let talent_node = (id::TALENT_NODE_BASE.0..id::TALENT_NODE_BASE.0 + 64).contains(&id.0);
     if itemish || action_or_aura || talent_node {
         if let Some(t) = snap.tooltip.as_ref().filter(|s| !s.is_empty()) {
             return Some(t.clone());
@@ -215,8 +217,8 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
     }
     if (id::CRAFT_ROW_BASE.0..id::CRAFT_ROW_BASE.0 + 48).contains(&id.0) {
         let vis = (id.0 - id::CRAFT_ROW_BASE.0) as usize;
-        let row = crate::input::craft_snap_index(state, snap, vis)
-            .and_then(|i| snap.craft.get(i))?;
+        let row =
+            crate::input::craft_snap_index(state, snap, vis).and_then(|i| snap.craft.get(i))?;
         if row.name.is_empty() && row.reagents.is_empty() {
             return None;
         }
@@ -272,6 +274,9 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
     if id == id::XP_BAR {
         return xp_bar_tooltip(snap);
     }
+    if id == id::FARM_DROPDOWN {
+        return farm_trigger_tooltip(snap);
+    }
     // Command-strip tips: name + default hotkey (matches `input::key` / host forwards).
     const STRIP: &[(u32, &str)] = &[
         (id::TOGGLE_BAGS.0, "背包 (B)"),
@@ -285,8 +290,6 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         (id::CMD_ITEMS.0, "物品 (I)"),
         (id::CMD_COMPANIONS.0, "宠物 (X)"),
         (id::CMD_GM.0, "GM (G)"),
-        (id::CMD_BOTS.0, "组队 (O)"),
-        (id::CMD_FARM.0, "挂机 (H)"),
         (id::CMD_DUNGEON.0, "副本 (L)"),
         (id::TOGGLE_MENU.0, "菜单 (Esc)"),
         (id::TOGGLE_SKILLS.0, "技能 (K)"),
@@ -317,6 +320,58 @@ fn xp_bar_tooltip(snap: &Snapshot) -> Option<String> {
         ));
     }
     Some(tip)
+}
+
+/// Top-center farm trigger hover: mode, radius, elapsed time, kills, copper.
+/// Inactive: hint to pick a mode from the dropdown.
+fn farm_trigger_tooltip(snap: &Snapshot) -> Option<String> {
+    let f = &snap.farm;
+    if !f.active {
+        return Some("挂机".into());
+    }
+    let mut tip = format!(
+        "挂机\n模式：{}",
+        if f.mode.is_empty() { "打怪" } else { &f.mode }
+    );
+    if f.radius > 0 {
+        tip.push_str(&format!("\n半径：{}码", f.radius));
+    }
+    tip.push_str(&format!("\n时长：{}", format_clock_farm(f.elapsed_secs)));
+    if f.kills > 0 {
+        tip.push_str(&format!("\n击杀：{}", f.kills));
+    }
+    if f.copper_delta != 0 {
+        let sign = if f.copper_delta > 0 { "+" } else { "" };
+        tip.push_str(&format!(
+            "\n铜币：{sign}{}",
+            copper_farm_fmt(f.copper_delta.unsigned_abs() as u32)
+        ));
+    }
+    Some(tip)
+}
+
+fn format_clock_farm(secs: u32) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn copper_farm_fmt(copper: u32) -> String {
+    let g = copper / 10000;
+    let s = (copper / 100) % 100;
+    let c = copper % 100;
+    if g > 0 {
+        format!("{g}g{s:02}s")
+    } else if s > 0 {
+        format!("{s}s{c:02}c")
+    } else {
+        format!("{c}c")
+    }
 }
 
 /// Paperdoll primary / armor hover: total (base +bonus), then concrete combat numbers
@@ -443,9 +498,11 @@ fn stat_benefit_numbers(kind: StatTipKind, snap: &Snapshot) -> String {
             if snap.player.power_type == 0 && snap.player.power_max > 0.0 {
                 lines.push(format!("法力值上限：{:.0}", snap.player.power_max));
             }
-            if let Some(pct) =
-                spell_crit_from_intellect(snap.player.class_id, st.intellect.value, snap.player.level)
-            {
+            if let Some(pct) = spell_crit_from_intellect(
+                snap.player.class_id,
+                st.intellect.value,
+                snap.player.level,
+            ) {
                 lines.push(format_pct("法术暴击（智力）", pct));
             } else {
                 lines.push("提高武器技能熟练度提升速度。".into());
@@ -490,7 +547,11 @@ fn aura_tooltip(global: u32, snap: &Snapshot) -> Option<String> {
 fn ordered_aura_name(u: &crate::snapshot::UnitSnap, index: usize) -> Option<String> {
     let a = ordered_aura_at(u, index)?;
     match a.remaining_secs {
-        Some(secs) => Some(format!("{}\n{}", a.name, crate::hud::format_aura_remaining(secs))),
+        Some(secs) => Some(format!(
+            "{}\n{}",
+            a.name,
+            crate::hud::format_aura_remaining(secs)
+        )),
         None => Some(a.name.clone()),
     }
 }
@@ -509,10 +570,7 @@ pub fn ordered_aura_at(
 }
 
 /// Resolve a painted aura hit (`AURA_BASE` offset) to the snap row.
-pub fn aura_at_global(
-    snap: &Snapshot,
-    global: u32,
-) -> Option<&crate::snapshot::AuraSnap> {
+pub fn aura_at_global(snap: &Snapshot, global: u32) -> Option<&crate::snapshot::AuraSnap> {
     let (u, local) = if global < 32 {
         (&snap.player, global)
     } else if global < 64 {
@@ -552,8 +610,6 @@ mod strip_tip_tests {
             (id::CMD_ITEMS, "物品 (I)"),
             (id::CMD_COMPANIONS, "宠物 (X)"),
             (id::CMD_GM, "GM (G)"),
-            (id::CMD_BOTS, "组队 (O)"),
-            (id::CMD_FARM, "挂机 (H)"),
             (id::CMD_DUNGEON, "副本 (L)"),
         ];
         for (hid, want) in cases {
@@ -822,12 +878,12 @@ mod char_stat_tip_tests {
 mod tests {
     use super::*;
     use crate::input::{click, click_snap, hit_test, right_click_hit, Action};
-    use crate::quad::Rect;
-    use crate::state::UnitMenuKind;
     use crate::product::hit as phit;
     use crate::quad::HitId;
+    use crate::quad::Rect;
     use crate::snapshot::{ActionSlot, BagPage, BagSlot, GossipOptionSnap, ItemRow, UnitSnap};
     use crate::state::id;
+    use crate::state::UnitMenuKind;
 
     fn filled_snap() -> Snapshot {
         let mut snap = Snapshot::default();
@@ -895,15 +951,16 @@ mod tests {
 
     fn hit_center(frame: &Frame, id: HitId) -> (f32, f32) {
         let h = crate::hitmap::first_hit(frame, id).unwrap_or_else(|| panic!("missing hit {id:?}"));
-        (
-            h.rect.x + h.rect.w * 0.5,
-            h.rect.y + h.rect.h * 0.5,
-        )
+        (h.rect.x + h.rect.w * 0.5, h.rect.y + h.rect.h * 0.5)
     }
 
     fn assert_on_screen(frame: &Frame, id: HitId, sw: f32, sh: f32) {
         let h = crate::hitmap::first_hit(frame, id).unwrap_or_else(|| panic!("missing hit {id:?}"));
-        assert!(h.rect.w > 0.0 && h.rect.h > 0.0, "{id:?} empty rect {:?}", h.rect);
+        assert!(
+            h.rect.w > 0.0 && h.rect.h > 0.0,
+            "{id:?} empty rect {:?}",
+            h.rect
+        );
         assert!(
             h.rect.x < sw && h.rect.y < sh && h.rect.right() > 0.0 && h.rect.bottom() > 0.0,
             "{id:?} off-screen {:?} in {sw}x{sh}",
@@ -967,7 +1024,6 @@ mod tests {
         let bags = paint(Mode::World, &mut state, &snap);
         assert!(has_hit(&bags, id::PANEL_CLOSE));
         assert!(has_hit(&bags, id::BAG_SORT));
-        assert!(has_hit(&bags, id::BAG_BANK));
         assert!(has_hit(&bags, HitId(id::BAG_BASE.0)));
 
         state.close_all_panels();
@@ -1423,9 +1479,7 @@ mod tests {
 
     #[test]
     fn glue_model_drag_yaws_with_drag_right() {
-        use crate::input::{
-            begin_glue_model_drag, end_glue_model_drag, update_glue_model_drag,
-        };
+        use crate::input::{begin_glue_model_drag, end_glue_model_drag, update_glue_model_drag};
         let mut state = UiState::default();
         state.glue_model_facing = 0.5;
         assert!(begin_glue_model_drag(&mut state, 100.0));
@@ -1588,7 +1642,10 @@ mod tests {
 
         state.character_open = true;
         let _ = paint(Mode::World, &mut state, &snap);
-        assert_eq!(state.panel_stack.last().map(String::as_str), Some("character"));
+        assert_eq!(
+            state.panel_stack.last().map(String::as_str),
+            Some("character")
+        );
         let char_z = state.panel_z("character");
 
         state.bags_open = true;
@@ -1605,7 +1662,10 @@ mod tests {
         let (cx, cy) = (char_seat.1.x + 8.0, char_seat.1.y + 8.0);
         assert!(raise_panel_at(&mut state, cx, cy));
         let frame = paint(Mode::World, &mut state, &snap);
-        assert_eq!(state.panel_stack.last().map(String::as_str), Some("character"));
+        assert_eq!(
+            state.panel_stack.last().map(String::as_str),
+            Some("character")
+        );
         assert!(state.panel_z("character") > state.panel_z("bags"));
 
         let top_close = frame
@@ -1620,7 +1680,9 @@ mod tests {
             .find(|(k, _, _)| k == "character")
             .expect("character seat");
         assert!(
-            char_seat.1.contains(top_close.rect.x + 1.0, top_close.rect.y + 1.0),
+            char_seat
+                .1
+                .contains(top_close.rect.x + 1.0, top_close.rect.y + 1.0),
             "highest close must belong to the raised character panel"
         );
     }
@@ -1650,11 +1712,9 @@ mod tests {
             .find(|(k, _, _)| k == "bags")
             .expect("bags seat")
             .1;
-        state.layout.set_offset(
-            "bags",
-            char_seat.x - bags_seat.x,
-            char_seat.y - bags_seat.y,
-        );
+        state
+            .layout
+            .set_offset("bags", char_seat.x - bags_seat.x, char_seat.y - bags_seat.y);
         let frame = paint(Mode::World, &mut state, &snap);
         assert_eq!(state.panel_stack.last().map(String::as_str), Some("bags"));
         let bags = state
@@ -1698,7 +1758,10 @@ mod tests {
         let mut state = UiState::default();
         let frame = paint(Mode::World, &mut state, &snap);
         assert!(has_hit(&frame, id::MESSAGE_LOG));
-        assert!(!has_hit(&frame, id::LOG_SCROLL_UP), "arrows only while hovering");
+        assert!(
+            !has_hit(&frame, id::LOG_SCROLL_UP),
+            "arrows only while hovering"
+        );
 
         let page = state.log_page;
         assert!(page >= 1);
@@ -1781,8 +1844,8 @@ mod tests {
         state.chat_focus = true;
         let frame = paint(Mode::World, &mut state, &snap);
         let chat = crate::hitmap::first_hit(&frame, id::CHAT_BOX).expect("chat hit");
-        let upper = crate::hitmap::first_hit(&frame, HitId(id::ACTION_BASE.0 + 12))
-            .expect("主上 slot");
+        let upper =
+            crate::hitmap::first_hit(&frame, HitId(id::ACTION_BASE.0 + 12)).expect("主上 slot");
         assert!(
             chat.rect.bottom() <= upper.rect.y + 0.5,
             "chat bottom {} must be at or above 主上 top {}",

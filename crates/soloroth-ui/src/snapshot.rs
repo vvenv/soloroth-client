@@ -687,6 +687,8 @@ pub struct Snapshot {
     pub pos_x: f32,
     pub pos_y: f32,
     pub pos_z: f32,
+    /// Player body facing in WoW radians: 0 = north, +π/2 = west (same as minimap arrow).
+    pub facing: f32,
     /// World-map continents (name) for the native M panel tabs.
     pub map_continents: Vec<String>,
     /// All continents for the Azeroth world-sheet overview.

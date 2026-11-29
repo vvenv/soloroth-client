@@ -636,20 +636,20 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // Exact grid width (same 8-col rhythm as the B panel); do not tier-bump.
     let content_w = pad * 2.0 + cols as f32 * (slot + gap);
     let h = crate::chrome::TITLE_H
-        + 4.0
+        + crate::chrome::GAP_TIGHT
         + rows as f32 * (slot + gap)
-        + 4.0
+        + crate::chrome::GAP_TIGHT
         + footer_h
-        + 8.0;
+        + crate::chrome::BAND_GAP;
     let r = panel_shell_size(frame, state, snap, "bank", "银行", content_w, h);
     let z = state.panel_paint_z;
-    let sort = crate::chrome::title_btn_rect(r, 1.0, 44.0);
-    crate::chrome::paint_title_btn(
-        frame,
+    // Sort: square icon button in the title strip (same seat as the bag panel).
+    let sort = crate::chrome::title_btn_rect(r, 1.0, crate::chrome::TOOL_H);
+    frame.icon_button(
         id::BANK_SORT,
         sort,
         z + 3,
-        "整理",
+        "Ability_Whirlwind",
         state.hover == Some(id::BANK_SORT),
     );
     let y0 = crate::chrome::after_title(r);
@@ -702,7 +702,8 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                     texture: Some(tokens::icon(icon)),
                     uv: Some(tokens::ICON_CROP),
                     text: None,
-                });
+                    corners: None,
+                    });
             }
             if slot_s.count > 1 {
                 // Bottom-right inside the icon, same as backpack slots.
@@ -760,7 +761,7 @@ fn paint_craft(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         base.to_string()
     };
     // Height from page size — fixed 520 left the 12th row past the shell.
-    let h = LIST_TOP + VIS as f32 * ROW_H + 8.0;
+    let h = LIST_TOP + VIS as f32 * ROW_H + crate::chrome::BAND_GAP;
     let r = panel_shell_size(frame, state, snap, "craft", &title, crate::chrome::width::L, h);
     // ☐材料齐备 left of ‹ › (title strip).
     paint_craft_have_mats(frame, state, r);
@@ -915,7 +916,8 @@ fn paint_craft_row(
             texture: Some(icon.clone()),
             uv: Some(tokens::ICON_CROP),
             text: None,
-        });
+            corners: None,
+            });
     }
     // Stock colours the name by skill-up band even when mats are short.
     let mut name_color = tokens::craft_difficulty(row.difficulty);
@@ -1002,7 +1004,7 @@ pub const CHARACTER_PANEL_H: f32 = {
     const ROWS: f32 = 8.0;
     const WELL_H: f32 = ROWS * SLOT + (ROWS - 1.0) * GAP;
     const WELL_TOP: f32 = crate::chrome::TITLE_H + crate::chrome::PAD;
-    WELL_TOP + WELL_H + 8.0 + SLOT + crate::chrome::PAD
+    WELL_TOP + WELL_H + crate::chrome::BAND_GAP + SLOT + crate::chrome::PAD
 };
 
 /// Vanilla paperdoll columns (wire 0..18): sides + weapons under the model.
@@ -1161,7 +1163,7 @@ fn paint_paperdoll(
     }
 
     // Main / off / ranged centred under the model well.
-    let bottom_y = well.bottom() + 8.0;
+    let bottom_y = well.bottom() + crate::chrome::BAND_GAP;
     let bottom_w = 3.0 * slot_sz + 2.0 * gap;
     let bottom_x = well.x + (well.w - bottom_w) * 0.5;
     for (col, &si) in CHAR_BOTTOM.iter().enumerate() {
@@ -1205,7 +1207,7 @@ fn paint_paperdoll(
         ("招架", format!("{:.1}%", st.parry)),
         ("格挡", format!("{:.1}%", st.block)),
     ];
-    let rates_y0 = well.y + 6.0 * 22.0 + 8.0;
+    let rates_y0 = well.y + 6.0 * 22.0 + crate::chrome::BAND_GAP;
     for (i, (name, val)) in rates.iter().enumerate() {
         let yr = rates_y0 + i as f32 * 18.0;
         if yr + 16.0 > well.bottom() + 4.0 {
@@ -1341,7 +1343,8 @@ fn paint_equip_slot(
         texture: Some(tex),
         uv: crop,
         text: None,
-    });
+        corners: None,
+        });
     frame.hits.push(crate::quad::Hit {
         id: hid,
         rect: sr,
@@ -1555,7 +1558,8 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
                 text: None,
-            });
+                corners: None,
+                });
         }
         let text_x = icon_r.right() + TAB_TEXT_GAP;
         frame.label(
@@ -1689,7 +1693,8 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
                 text: None,
-            });
+                corners: None,
+                });
         }
         frame.label(
             Rect::new(nr.x, nr.bottom() - 12.0, nr.w - 2.0, 11.0),
@@ -1745,37 +1750,18 @@ const MAP_TILE: f32 = 256.0;
 const MAP_DETAIL_ASPECT: f32 = MAP_DETAIL_W / MAP_DETAIL_H;
 
 fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
-    // Tall enough that a 1002:668 letterbox still has room after chrome + tabs + footer.
-    let r = panel_shell_size(frame, state, snap, "map", "地图", crate::chrome::width::MAP, 600.0);
+    // No tab row / footer: the 1002:668 canvas sits below the title strip with the SAME PAD on
+    // all four sides (left/right = PAD; top gap under the title and bottom gap below the canvas
+    // are also PAD). Height follows the detail aspect so the letterbox never has to grow.
+    const P: f32 = crate::chrome::PAD;
+    let content_w = crate::chrome::width::MAP - P * 2.0;
+    let body_h = content_w * MAP_DETAIL_H / MAP_DETAIL_W;
+    let h = crate::chrome::TITLE_H + P + body_h + P;
+    let r = panel_shell_size(frame, state, snap, "map", "地图", crate::chrome::width::MAP, h);
 
-    // Tabs row (content-aligned): 艾泽拉斯 + continents. Zoom-to-world lives here only.
-    let tab_y = crate::chrome::after_title(r);
-    let tab_h = crate::chrome::TOOL_H;
-    let mut x = crate::chrome::content_x(r);
-    let world_hid = HitId(phit::MAP_CONT_BASE.0);
-    frame.button(
-        world_hid,
-        Rect::new(x, tab_y, 88.0, tab_h),
-        state.panel_paint_z + 4,
-        "艾泽拉斯",
-        state.map_world || state.hover == Some(world_hid),
-    );
-    x += 92.0;
-    for (i, name) in snap.map_continents.iter().enumerate().take(5) {
-        let w = 88.0;
-        let hid = HitId(phit::MAP_CONT_BASE.0 + 1 + i as u32);
-        frame.button(
-            hid,
-            Rect::new(x, tab_y, w, tab_h),
-            state.panel_paint_z + 4,
-            name,
-            (!state.map_world && state.map_continent == i) || state.hover == Some(hid),
-        );
-        x += w + 4.0;
-    }
-
-    let footer = crate::chrome::footer_band(r, crate::chrome::FOOTER_H);
-    let avail = crate::chrome::body_band(r, tab_y + tab_h + 6.0, crate::chrome::FOOTER_H, 4.0);
+    // Body band: PAD gap under the title, PAD gap to the bottom edge.
+    let top = r.y + crate::chrome::TITLE_H + P;
+    let avail = crate::chrome::content_band(r, top, (r.bottom() - P - top).max(0.0));
     let canvas = map_fit_detail(avail);
     state.map_canvas_rect = Some(canvas);
 
@@ -1808,6 +1794,7 @@ fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             }
             if let Some((u, v)) = player_map_uv(state, snap) {
                 paint_map_pip(frame, canvas, u, v, state.panel_paint_z);
+                paint_map_player_arrow(frame, canvas, u, v, snap.facing, state.panel_paint_z);
             }
         }
     }
@@ -1818,31 +1805,6 @@ fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         z: state.panel_paint_z + 9,
     });
 
-    // Footer: zone + world pos + map UV / mouse — one content-aligned status line.
-    let zone = if snap.zone.is_empty() {
-        "未知区域"
-    } else {
-        snap.zone.as_str()
-    };
-    let here = player_map_uv(state, snap)
-        .map(|(u, v)| format!("当前位置 {:.1},{:.1}", u * 100.0, v * 100.0))
-        .unwrap_or_else(|| "当前位置 —".into());
-    let mouse = state
-        .map_hover_uv
-        .map(|(u, v)| format!("鼠标 {:.1},{:.1}", u * 100.0, v * 100.0))
-        .unwrap_or_else(|| "鼠标 —".into());
-    frame.label(
-        footer,
-        state.panel_paint_z + 10,
-        format!(
-            "{zone} · {:.0},{:.0} · map {} · {here} · {mouse}",
-            snap.pos_x, snap.pos_y, snap.map_id
-        ),
-        10.0,
-        tokens::TEXT_DIM,
-        Align::Left,
-    );
-
     if let Some(menu) = state.map_menu.clone() {
         paint_map_menu(frame, state, &menu);
     }
@@ -1850,7 +1812,7 @@ fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 
 /// Letterbox `avail` to stock WorldMapDetailFrame aspect (1002×668).
 /// Prefer width-fill (vertical letterbox) so left/right stay on the content column;
-/// when height-bound, left-align instead of centering so tabs/footer still share an edge.
+/// when height-bound, left-align instead of centering so the canvas hugs the content edge.
 fn map_fit_detail(avail: Rect) -> Rect {
     if avail.w <= 0.0 || avail.h <= 0.0 {
         return avail;
@@ -1901,7 +1863,8 @@ fn paint_map_tiles(frame: &mut Frame, canvas: Rect, file: &str, z: u32) {
             texture: Some(path),
             uv,
             text: None,
-        });
+            corners: None,
+            });
     }
 }
 
@@ -1986,7 +1949,8 @@ fn paint_map_overlays(
                     texture: Some(path),
                     uv,
                     text: None,
-                });
+                    corners: None,
+                    });
             }
         }
     }
@@ -2012,6 +1976,7 @@ fn paint_map_world_sheet(frame: &mut Frame, state: &UiState, snap: &Snapshot, ca
     }
     if let Some((u, v)) = player_world_sheet_uv(snap) {
         paint_map_pip(frame, canvas, u, v, state.panel_paint_z);
+        paint_map_player_arrow(frame, canvas, u, v, snap.facing, state.panel_paint_z);
     }
 }
 
@@ -2046,7 +2011,8 @@ fn paint_map_landmarks(
             texture: Some(POI.into()),
             uv: Some(uv),
             text: None,
-        });
+            corners: None,
+            });
     }
 }
 
@@ -2065,7 +2031,8 @@ fn paint_map_corpse(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
         texture: Some(POI.into()),
         uv: Some(UV),
         text: None,
-    });
+        corners: None,
+        });
 }
 
 fn paint_map_pip(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
@@ -2090,6 +2057,53 @@ fn paint_map_pip(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
     );
 }
 
+/// Player-facing chevron at the pip: same blue-arrow idiom as the minimap player arrow
+/// (`minimap/blips/dots.rs::push_facing_arrow`). `facing` is WoW radians — 0 = north,
+/// +π/2 = west — so north points up on screen (−Y) and west left (−X).
+fn paint_map_player_arrow(frame: &mut Frame, canvas: Rect, u: f32, v: f32, facing: f32, z: u32) {
+    let cx = canvas.x + u * canvas.w;
+    let cy = canvas.y + v * canvas.h;
+    let size = 14.0;
+    // Tip toward facing: north (−screen Y) at 0, west (−screen X) at +π/2.
+    let tip_dir = (-(facing.sin()), -(facing.cos()));
+    let perp = (-tip_dir.1, tip_dir.0);
+    let tri = |scale: f32| -> [(f32, f32); 4] {
+        let tip = (cx + tip_dir.0 * size * 0.55 * scale, cy + tip_dir.1 * size * 0.55 * scale);
+        let left = (
+            cx - tip_dir.0 * size * 0.45 * scale + perp.0 * size * 0.22 * scale,
+            cy - tip_dir.1 * size * 0.45 * scale + perp.1 * size * 0.22 * scale,
+        );
+        let right = (
+            cx - tip_dir.0 * size * 0.45 * scale - perp.0 * size * 0.22 * scale,
+            cy - tip_dir.1 * size * 0.45 * scale - perp.1 * size * 0.22 * scale,
+        );
+        // Degenerate quad → one triangle (fan shares the tip).
+        [tip, left, right, tip]
+    };
+    // Bounds rect (host needs it for the run bounds; corners are the real geometry).
+    let bounds = Rect::new(cx - size * 0.7, cy - size * 0.7, size * 1.4, size * 1.4);
+    // Black outline under the blue face.
+    frame.quads.push(crate::quad::Quad {
+        rect: bounds,
+        z: z + 9,
+        color: [0.0, 0.0, 0.0, 1.0],
+        texture: None,
+        uv: None,
+        text: None,
+        corners: Some(tri(1.12)),
+    });
+    frame.quads.push(crate::quad::Quad {
+        rect: bounds,
+        z: z + 10,
+        // Same blue as minimap player arrow / ObjectIcons cell 4.
+        color: [0.25, 0.55, 1.0, 1.0],
+        texture: None,
+        uv: None,
+        text: None,
+        corners: Some(tri(1.0)),
+    });
+}
+
 /// Stock place UX: ADD `*Highlight` over the hovered region + cream AreaLabel (no stamped names).
 fn paint_map_hover_fusion(frame: &mut Frame, state: &UiState, snap: &Snapshot, canvas: Rect) {
     let Some(hov) = map_hover_fusion(state, snap) else {
@@ -2112,7 +2126,8 @@ fn paint_map_hover_fusion(frame: &mut Frame, state: &UiState, snap: &Snapshot, c
                 // Stock SetTexCoord(0, texPctX, 0, texPctY).
                 uv: Some([0.0, hl.tex_pct.0, 0.0, hl.tex_pct.1]),
                 text: None,
-            });
+                corners: None,
+                });
         }
     }
     // WorldMapTextFont: cream + thick outline, seated near the top of the detail frame.
@@ -2245,21 +2260,29 @@ fn paint_map_menu(frame: &mut Frame, state: &UiState, menu: &crate::state::MapMe
     if menu.uv.is_none() {
         return;
     }
-    let rows: Vec<(HitId, &str)> = vec![(phit::MAP_MENU_TELE, "传送到此处")];
-    let row_h = 24.0;
-    let w = 140.0;
-    let h = 8.0 + rows.len() as f32 * row_h;
+    let rows: Vec<(HitId, &str)> = vec![(phit::MAP_MENU_TELE, "传送")];
+    // Symmetric 4px pad on all four sides: box border → 4px → button → label.
+    const PAD: f32 = 4.0;
+    const ROW_H: f32 = 24.0;
+    // Two 12px CJK glyphs ≈ 24px wide; give it a square-ish 56px box so hover reads even.
+    const W: f32 = 56.0;
+    let h = PAD * 2.0 + rows.len() as f32 * ROW_H;
     let x = menu.anchor.x;
-    let mut y = menu.anchor.bottom() + 4.0;
+    let mut y = menu.anchor.bottom() + PAD;
     // Anchor is the click point; flip above if it would hang far below.
     if y + h > menu.anchor.y + 120.0 {
-        y = menu.anchor.y - h - 4.0;
+        y = menu.anchor.y - h - PAD;
     }
-    let box_r = Rect::new(x, y, w, h);
+    let box_r = Rect::new(x, y, W, h);
     let z = crate::state::Z_POPUP;
     frame.backdrop(box_r.inset(1.0), z, tokens::PANEL, tokens::BORDER, 1.0);
     for (i, (hid, label)) in rows.iter().enumerate() {
-        let rr = Rect::new(x + 4.0, y + 4.0 + i as f32 * row_h, w - 8.0, row_h - 2.0);
+        let rr = Rect::new(
+            x + PAD,
+            y + PAD + i as f32 * ROW_H,
+            W - PAD * 2.0,
+            ROW_H,
+        );
         let hov = state.hover == Some(*hid);
         frame.border_box(
             rr,
@@ -2267,7 +2290,7 @@ fn paint_map_menu(frame: &mut Frame, state: &UiState, menu: &crate::state::MapMe
             if hov { [0.2, 0.25, 0.2, 1.0] } else { tokens::SLOT },
             if hov { tokens::HOVER } else { tokens::BORDER },
         );
-        frame.label(rr, z + 2, (*label).to_string(), 12.0, tokens::TEXT, Align::Left);
+        frame.label(rr, z + 2, (*label).to_string(), 12.0, tokens::TEXT, Align::Center);
         frame.hits.push(crate::quad::Hit {
             id: *hid,
             rect: rr,
@@ -2294,6 +2317,13 @@ fn map_art(state: &UiState, snap: &Snapshot) -> (String, (f32, f32, f32, f32)) {
 fn player_map_uv(state: &UiState, snap: &Snapshot) -> Option<(f32, f32)> {
     if state.map_world {
         return player_world_sheet_uv(snap);
+    }
+    // Stock `project_on_displayed` requires the position's own map to match the displayed map
+    // (`0x4a73e0` / `0x4a7437`): a player on another continent/zone must not project onto this
+    // view. Without this guard, a player in Tanaris (map 1) shows a pip on the Burning Steppes
+    // sheet (map 0) whenever the rect happens to straddle their raw world coords.
+    if snap.map_id != viewed_continent_map_id(state, snap)? {
+        return None;
     }
     let (_file, (l, r, t, b)) = map_art(state, snap);
     wow_xy_to_map_uv(l, r, t, b, snap.pos_x, snap.pos_y)
@@ -2423,7 +2453,7 @@ fn paint_options(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         "options",
         "选项",
         crate::chrome::width::M,
-        crate::chrome::TITLE_H + 8.0 + body_h,
+        crate::chrome::TITLE_H + crate::chrome::BAND_GAP + body_h,
     );
     let o = &snap.options;
     let cx = crate::chrome::content_x(r);
@@ -2431,7 +2461,7 @@ fn paint_options(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let mut y = crate::chrome::after_title(r);
 
     options_section(frame, state, cx, y, cw, "玩法");
-    y += SEC_H + 4.0;
+    y += SEC_H + crate::chrome::GAP_TIGHT;
     toggle_row(
         frame,
         state,
@@ -2673,7 +2703,12 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const NAME_SIZE: f32 = 12.0;
     let rows_n = VIS.div_ceil(COLS);
     let tab_h = crate::chrome::TOOL_H;
-    let h = crate::chrome::TITLE_H + 4.0 + tab_h + 8.0 + rows_n as f32 * ROW_H + 8.0;
+    let h = crate::chrome::TITLE_H
+        + crate::chrome::GAP_TIGHT
+        + tab_h
+        + crate::chrome::BAND_GAP
+        + rows_n as f32 * ROW_H
+        + crate::chrome::BAND_GAP;
     let r = panel_shell_size(
         frame,
         state,
@@ -2717,7 +2752,7 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     }
     crate::chrome::paint_content_pager(frame, state, r, tab_y, tab_h, state.panel_paint_z + 4);
 
-    let list_y0 = tab_y + tab_h + 8.0;
+    let list_y0 = tab_y + tab_h + crate::chrome::BAND_GAP;
     if snap.spells.is_empty() {
         frame.label(
             Rect::new(crate::chrome::content_x(r), list_y0, crate::chrome::content_w(r), 24.0),
@@ -2769,7 +2804,8 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
                 text: None,
-            });
+                corners: None,
+                });
         }
         // Name only — detail lives in the hover tip.
         let text_x = icon_r.right() + TEXT_GAP;
@@ -2901,7 +2937,7 @@ fn item_list(
     let rows_n = VIS.div_ceil(COLS);
     // Title + gap + painted rows (ROW_H-4 each, ROW_H pitch) + PAD bottom — match side inset.
     let list_h = (rows_n as f32 - 1.0).max(0.0) * ROW_H + (ROW_H - 4.0);
-    let h = crate::chrome::TITLE_H + 4.0 + list_h + crate::chrome::PAD;
+    let h = crate::chrome::TITLE_H + crate::chrome::GAP_TIGHT + list_h + crate::chrome::PAD;
     let r = panel_shell_size(frame, state, snap, key, title, crate::chrome::width::L, h.max(200.0));
     list_pager(frame, state, r);
     let list_y0 = crate::chrome::after_title(r);
@@ -2949,7 +2985,8 @@ fn item_list(
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
                 text: None,
-            });
+                corners: None,
+                });
         }
         // Digits + 13px coin icons (compact); room for ~4-digit gold.
         let price_w = if row.price > 0 { 88.0 } else { 0.0 };
@@ -3056,8 +3093,8 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const GREET_LINE: f32 = 18.0;
     const ROW_H: f32 = 34.0;
     const ICON: f32 = 18.0;
-    // Body sits a full PAD under the title strip (after_title's +4 was too tight for prose).
-    const GREET_TOP: f32 = crate::chrome::PAD;
+    // Body sits a full band gap under the title strip (after_title's +4 was too tight for prose).
+    const GREET_TOP: f32 = crate::chrome::BAND_GAP;
     let total = snap.gossip.len();
     // Keep list_offset aligned with the painted page (leftover › from another panel
     // used to make every option click look up past the end and do nothing).
@@ -3091,7 +3128,7 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         greet_lines.len() as f32 * GREET_LINE + 6.0
     };
     let options_h = if total == 0 { 0.0 } else { n as f32 * ROW_H };
-    let gap = if greet_h > 0.0 && total > 0 { 8.0 } else { 0.0 };
+    let gap = if greet_h > 0.0 && total > 0 { crate::chrome::BAND_GAP } else { 0.0 };
     // Height follows content — no forced empty plate (spirit healer is one short option).
     let h = crate::chrome::TITLE_H + GREET_TOP + greet_h + gap + options_h + crate::chrome::PAD;
     let r = panel_shell_size(frame, state, snap, "gossip", "对话", panel_w, h);
@@ -3141,7 +3178,8 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             // GossipFrame pips are full-bleed art (no item-icon border to crop).
             uv: Some([0.0, 1.0, 0.0, 1.0]),
             text: None,
-        });
+            corners: None,
+            });
         let label_r = Rect::new(pip.right() + 8.0, hr.y, hr.right() - pip.right() - 12.0, hr.h);
         frame.label_outlined(
             label_r,

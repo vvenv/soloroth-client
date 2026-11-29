@@ -2,7 +2,7 @@
 
 use crate::quad::{Align, Frame, HitId, Rect};
 use crate::snapshot::Snapshot;
-use crate::state::{id, UnitMenuKind, UiState};
+use crate::state::{id, UiState, UnitMenuKind};
 use crate::tokens;
 
 const Z_HUD: u32 = 100;
@@ -48,7 +48,8 @@ pub fn minimap_seat(screen_w: f32) -> Rect {
 }
 
 fn minimap_rect(snap: &Snapshot) -> Rect {
-    snap.minimap_rect.unwrap_or_else(|| minimap_seat(snap.screen_w))
+    snap.minimap_rect
+        .unwrap_or_else(|| minimap_seat(snap.screen_w))
 }
 
 pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
@@ -119,11 +120,7 @@ fn paint_loot_fx(frame: &mut Frame, snap: &Snapshot) {
         let r = Rect::new(x - size * 0.5, y - size * 0.5, size, size);
         let border = tokens::quality_border(fx.quality);
         let z = Z_FX + (i as u32) * 3;
-        frame.fill(
-            r.outset(2.0),
-            z,
-            [border[0], border[1], border[2], alpha],
-        );
+        frame.fill(r.outset(2.0), z, [border[0], border[1], border[2], alpha]);
         frame.textured(
             r,
             z + 1,
@@ -169,7 +166,8 @@ pub fn paint_drag_ghost(frame: &mut Frame, state: &UiState) {
         texture: Some(tokens::icon(icon)),
         uv: Some(tokens::ICON_CROP),
         text: None,
-    });
+        corners: None,
+        });
 }
 
 /// Drop the context menu if the target it named is gone / swapped.
@@ -177,9 +175,7 @@ fn sync_unit_menu(state: &mut UiState, snap: &Snapshot) {
     let Some(menu) = state.unit_menu.as_ref() else {
         return;
     };
-    if menu.kind == UnitMenuKind::Target
-        && (!snap.target.exists || snap.target.guid != menu.guid)
-    {
+    if menu.kind == UnitMenuKind::Target && (!snap.target.exists || snap.target.guid != menu.guid) {
         state.unit_menu = None;
     }
 }
@@ -191,7 +187,13 @@ fn ach_toast(frame: &mut Frame, snap: &Snapshot) {
     let w = 360.0_f32.min(snap.screen_w - 40.0);
     let content = Rect::new((snap.screen_w - w) * 0.5, 48.0, w, 48.0);
     frame.backdrop_shadow(content, 379, tokens::UF_BORDER);
-    frame.backdrop(content, 380, tokens::PANEL, tokens::HOVER, tokens::UF_BORDER);
+    frame.backdrop(
+        content,
+        380,
+        tokens::PANEL,
+        tokens::HOVER,
+        tokens::UF_BORDER,
+    );
     let icon_r = Rect::new(content.x + 8.0, content.y + 8.0, 32.0, 32.0);
     frame.border_box(icon_r, 381, tokens::SLOT, tokens::HOVER);
     frame.quads.push(crate::quad::Quad {
@@ -201,7 +203,8 @@ fn ach_toast(frame: &mut Frame, snap: &Snapshot) {
         texture: Some(tokens::icon("INV_Misc_Ribbon_01")),
         uv: Some(tokens::ICON_CROP),
         text: None,
-    });
+        corners: None,
+        });
     frame.label_outlined(
         Rect::new(content.x + 48.0, content.y + 4.0, content.w - 56.0, 16.0),
         383,
@@ -238,11 +241,7 @@ fn track_buttons(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
         }
         let r = Rect::new(x, y, size, size);
         let hover = state.hover == Some(hid);
-        let outer = if hover {
-            tokens::HOVER
-        } else {
-            tokens::BORDER
-        };
+        let outer = if hover { tokens::HOVER } else { tokens::BORDER };
         // Black (or gold-on-hover) outer ring.
         frame.border_box_w(r, Z_MM + 10, tokens::SLOT, outer, 1.0);
         let face = if btn.active {
@@ -261,7 +260,8 @@ fn track_buttons(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
                 text: None,
-            });
+                corners: None,
+                });
         }
         frame.hits.push(crate::quad::Hit {
             id: hid,
@@ -315,7 +315,13 @@ fn dungeon_progress_chip(frame: &mut Frame, state: &UiState, snap: &Snapshot, y:
         let lr = Rect::new(r.x - list_w - 6.0, r.y, list_w, list_h);
         let content = lr.inset(tokens::UF_BORDER);
         frame.backdrop_shadow(content, Z_MM + 19, tokens::UF_BORDER);
-        frame.backdrop(content, Z_MM + 20, tokens::PANEL, tokens::BORDER, tokens::UF_BORDER);
+        frame.backdrop(
+            content,
+            Z_MM + 20,
+            tokens::PANEL,
+            tokens::BORDER,
+            tokens::UF_BORDER,
+        );
         frame.label_outlined(
             Rect::new(lr.x + 6.0, lr.y + 4.0, lr.w - 12.0, 16.0),
             Z_MM + 21,
@@ -509,6 +515,9 @@ fn paint_unit_menu(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     };
     let rows: &[(HitId, &str)] = match menu.kind {
         UnitMenuKind::Player => &[
+            (id::UNIT_MENU_BOTS_FILL2, "两人"),
+            (id::UNIT_MENU_BOTS_FILL3, "三人"),
+            (id::UNIT_MENU_BOTS_DISMISS, "解散"),
             (id::UNIT_MENU_RESET, "重置副本"),
             (id::UNIT_MENU_CANCEL, "取消"),
         ],
@@ -536,7 +545,13 @@ fn paint_unit_menu(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     let z = crate::state::Z_POPUP;
     let content = r.inset(tokens::UF_BORDER);
     frame.backdrop_shadow(content, z, tokens::UF_BORDER);
-    frame.backdrop(content, z + 1, tokens::PANEL, tokens::BORDER, tokens::UF_BORDER);
+    frame.backdrop(
+        content,
+        z + 1,
+        tokens::PANEL,
+        tokens::BORDER,
+        tokens::UF_BORDER,
+    );
     frame.label_outlined(
         Rect::new(r.x + 8.0, r.y + pad, r.w - 16.0, title_h),
         z + 3,
@@ -657,7 +672,12 @@ fn unit_frame(
         );
     }
 
-    let hit_r = Rect::new(rect.x - bw, rect.y - bw, rect.w + 2.0 * bw, rect.h + 2.0 * bw);
+    let hit_r = Rect::new(
+        rect.x - bw,
+        rect.y - bw,
+        rect.w + 2.0 * bw,
+        rect.h + 2.0 * bw,
+    );
     frame.hits.push(crate::quad::Hit {
         id: unit_hit,
         rect: hit_r,
@@ -700,9 +720,8 @@ fn paint_unit_auras(
         let n = harmful.len() as f32;
         n * sz + (n - 1.0) * gap
     };
-    let same_row = helpful.is_empty()
-        || harmful.is_empty()
-        || helpful_w + harmful_w + gap <= frame_rect.w;
+    let same_row =
+        helpful.is_empty() || harmful.is_empty() || helpful_w + harmful_w + gap <= frame_rect.w;
     let mut idx = 0u32;
     for (list, border, right_align, row) in [
         (&helpful, [0.25, 0.55, 0.95, 1.0], false, 0u8),
@@ -744,17 +763,14 @@ fn paint_unit_auras(
                     texture: Some(tokens::icon(icon)),
                     uv: Some(tokens::ICON_CROP),
                     text: None,
-                });
+                    corners: None,
+                    });
             }
             // Duration pie: darken from the top as time runs out.
             if a.remaining_frac > 0.02 && a.remaining_frac < 0.98 {
                 let cover = (1.0 - a.remaining_frac).clamp(0.0, 1.0);
                 let oh = r.h * cover;
-                frame.fill(
-                    Rect::new(r.x, r.y, r.w, oh),
-                    z + 7,
-                    [0.0, 0.0, 0.0, 0.45],
-                );
+                frame.fill(Rect::new(r.x, r.y, r.w, oh), z + 7, [0.0, 0.0, 0.0, 0.45]);
             }
             if a.stacks > 1 {
                 frame.label_outlined(
@@ -812,73 +828,101 @@ mod aura_remaining_tests {
     }
 }
 
+/// Top-center farm dropdown: compact icon trigger (always visible) + option list when open.
+/// Detailed stats (radius / elapsed / kills / copper) move to a hover tooltip — see
+/// [`crate::lib::hover_tooltip`]'s `FARM_DROPDOWN` branch.
 fn farm_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     let f = &snap.farm;
-    if !f.active {
-        return;
-    }
-    let w = 480.0;
-    let h = 28.0;
-    let r = Rect::new((snap.screen_w - w) * 0.5, 8.0, w, h);
+    // Square icon-sized trigger; narrower than the old text label.
+    let size = 28.0;
+    let r = Rect::new((snap.screen_w - size) * 0.5, 8.0, size, size);
     let content = r.inset(tokens::UF_BORDER);
     frame.backdrop_shadow(content, Z_HUD + 39, tokens::UF_BORDER);
-    frame.backdrop(content, Z_HUD + 40, tokens::PANEL, tokens::BORDER, tokens::UF_BORDER);
-    let elapsed = format_clock(f.elapsed_secs);
-    let mut parts = vec![f.mode.clone()];
-    if f.radius > 0 {
-        parts.push(format!("{}码", f.radius));
-    }
-    parts.push(elapsed);
-    if f.kills > 0 {
-        parts.push(format!("击杀 {}", f.kills));
-    }
-    if f.copper_delta != 0 {
-        let sign = if f.copper_delta > 0 { "+" } else { "" };
-        parts.push(format!(
-            "{sign}{}",
-            copper_farm(f.copper_delta.unsigned_abs() as u32)
-        ));
-    }
-    let line = parts.join(" · ");
+    frame.backdrop(
+        content,
+        Z_HUD + 40,
+        tokens::PANEL,
+        tokens::BORDER,
+        tokens::UF_BORDER,
+    );
+
+    // Icon: same `Ability_Rogue_Sprint` glyph used by the old strip button.
+    let icon_rect = r.inset(2.0);
+    frame.quads.push(crate::quad::Quad {
+        rect: icon_rect,
+        z: Z_HUD + 41,
+        color: [1.0, 1.0, 1.0, if f.active { 1.0 } else { 0.75 }],
+        texture: Some(tokens::icon("Ability_Rogue_Sprint")),
+        uv: Some(tokens::ICON_CROP),
+        text: None,
+        corners: None,
+        });
+    // Tiny chevron under the icon keeps the dropdown discoverable.
+    let open = state.farm_open;
+    let chevron = if open { "▴" } else { "▾" };
     frame.label_outlined(
-        Rect::new(r.x + 10.0, r.y, r.w - 70.0, r.h),
+        Rect::new(r.x, r.bottom() - 12.0, r.w, 12.0),
         Z_HUD + 42,
-        line,
-        12.0,
-        tokens::TEXT,
-        Align::Left,
+        chevron,
+        9.0,
+        tokens::TEXT_DIM,
+        Align::Center,
     );
-    let stop = Rect::new(r.right() - 58.0, r.y + 4.0, 50.0, 20.0);
-    frame.button(
-        id::FARM_STOP,
-        stop,
-        Z_HUD + 43,
-        "停止",
-        state.hover == Some(id::FARM_STOP),
-    );
-}
+    // Whole trigger is the dropdown hit.
+    frame.hits.push(crate::quad::Hit {
+        id: id::FARM_DROPDOWN,
+        rect: r,
+        z: Z_HUD + 43,
+    });
 
-fn format_clock(secs: u32) -> String {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m:02}:{s:02}")
+    if open {
+        paint_farm_dropdown(frame, state, snap, r);
     }
 }
 
-fn copper_farm(copper: u32) -> String {
-    let g = copper / 10000;
-    let s = (copper / 100) % 100;
-    let c = copper % 100;
-    if g > 0 {
-        format!("{g}g{s:02}s")
-    } else if s > 0 {
-        format!("{s}s{c:02}c")
-    } else {
-        format!("{c}c")
+/// Option list below the farm trigger: mirrors [`crate::product::FARM_BTNS`].
+/// Wide enough for CJK labels; centered under the (narrow) icon trigger.
+fn paint_farm_dropdown(frame: &mut Frame, state: &UiState, snap: &Snapshot, anchor: Rect) {
+    const ROW_H: f32 = 26.0;
+    const PAD: f32 = 6.0;
+    let gap = crate::chrome::GAP_TIGHT;
+    let items = crate::product::FARM_BTNS;
+    // ~4 CJK glyphs at 12px + side pad. Wider than the icon trigger.
+    let w = 120.0;
+    let h = PAD * 2.0 + items.len() as f32 * ROW_H + (items.len() as f32 - 1.0) * gap;
+    // Center horizontally on the trigger; flip if it would run off-screen.
+    let mut x = anchor.x + (anchor.w - w) * 0.5;
+    let mut y = anchor.bottom() + 4.0;
+    if x < 4.0 {
+        x = 4.0;
+    }
+    if x + w > snap.screen_w - 4.0 {
+        x = (snap.screen_w - w - 4.0).max(0.0);
+    }
+    if y + h > snap.screen_h - 4.0 {
+        y = (anchor.y - h - 4.0).max(0.0);
+    }
+    let r = Rect::new(x, y, w, h);
+    let z = crate::state::Z_POPUP;
+    let content = r.inset(tokens::UF_BORDER);
+    frame.backdrop_shadow(content, z, tokens::UF_BORDER);
+    frame.backdrop(
+        content,
+        z + 1,
+        tokens::PANEL,
+        tokens::BORDER,
+        tokens::UF_BORDER,
+    );
+    for (i, b) in items.iter().enumerate() {
+        let br = Rect::new(
+            r.x + PAD,
+            r.y + PAD + i as f32 * (ROW_H + gap),
+            r.w - PAD * 2.0,
+            ROW_H,
+        );
+        let hid = HitId(crate::product::hit::FARM.0 + i as u32);
+        let hover = state.hovering(hid, br);
+        frame.button(hid, br, z + 4, b.zh, hover);
     }
 }
 
@@ -888,7 +932,13 @@ fn message_log(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let edge = corner_outer_pad();
     let r = Rect::new(edge, snap.screen_h - h - edge, w, h);
     let content = r.inset(tokens::UF_BORDER);
-    frame.backdrop(content, Z_LOG, tokens::CHAT, tokens::BORDER, tokens::UF_BORDER);
+    frame.backdrop(
+        content,
+        Z_LOG,
+        tokens::CHAT,
+        tokens::BORDER,
+        tokens::UF_BORDER,
+    );
     // Full panel hit so wheel / hover work even with few lines.
     frame.hits.push(crate::quad::Hit {
         id: id::MESSAGE_LOG,
@@ -983,19 +1033,16 @@ pub(crate) fn action_metrics() -> (f32, f32, f32, f32) {
     (face, border_w, slot, gap)
 }
 
-/// Visual outer W×H of the bottom-right 7×2 command strip
+/// Visual outer W×H of the bottom-right 6×2 command strip
 /// (icon grid + inner pad + pfUI backdrop border).
 pub(crate) fn command_strip_outer() -> (f32, f32) {
     let (_face, _bw, slot, gap) = action_metrics();
     let pad = 2.0;
     let border = 2.0;
-    let cols = 7.0;
+    let cols = 6.0;
     let grid_w = cols * slot + (cols - 1.0) * gap;
     let grid_h = slot * 2.0 + gap;
-    (
-        grid_w + (pad + border) * 2.0,
-        grid_h + (pad + border) * 2.0,
-    )
+    (grid_w + (pad + border) * 2.0, grid_h + (pad + border) * 2.0)
 }
 
 /// Bottom-left message log outer size: wider than the command strip so shout /
@@ -1026,7 +1073,9 @@ fn action_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
     let ay_side = snap.screen_h - side_h - pad;
 
     // Left MultiBarLeft → UI 24..36 as 4×3.
-    paint_action_grid(frame, state, snap, left_x, ay_side, 4, 3, 24, border_w, slot, gap, false);
+    paint_action_grid(
+        frame, state, snap, left_x, ay_side, 4, 3, 24, border_w, slot, gap, false,
+    );
     // 主上 MultiBarBottomLeft → UI 12..24.
     for i in 0..12u32 {
         let r = Rect::new(main_x + i as f32 * (slot + gap), ay_up, slot, slot);
@@ -1038,7 +1087,9 @@ fn action_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
         paint_action_slot(frame, state, snap, r, i, border_w, true);
     }
     // Right MultiBarRight → UI 36..48 as 4×3.
-    paint_action_grid(frame, state, snap, right_x, ay_side, 4, 3, 36, border_w, slot, gap, false);
+    paint_action_grid(
+        frame, state, snap, right_x, ay_side, 4, 3, 36, border_w, slot, gap, false,
+    );
 
     ay_up
 }
@@ -1123,7 +1174,8 @@ fn paint_action_slot(
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
                 text: None,
-            });
+                corners: None,
+                });
             if a.oom {
                 frame.fill(face_r, Z_BARS + 2, [0.2, 0.35, 0.75, 0.35]);
             }
@@ -1243,11 +1295,20 @@ fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
     if let Some(name) = &snap.cast_name {
         // Same face size as panel list rows (merchant / craft / spellbook).
         let icon_sz = crate::chrome::list_row::ICON;
-        let bar_h = crate::chrome::list_row::ICON;
         let cast_w = 260.0;
         let cx = snap.screen_w * 0.5;
         let cy = snap.screen_h * 0.58;
-        let bar_r = Rect::new(cx - cast_w * 0.5 + icon_sz * 0.5, cy, cast_w - icon_sz, bar_h);
+        // `bar` draws its 1px border *outside* the rect (backdrop law); the icon well draws
+        // its border *inside* (border_box). Shrink the bar by UF_BORDER on every side so the
+        // painted *outer* edge equals the icon's 28×28 — otherwise the bar pokes 1px past the
+        // icon top/bottom and its 28px content sits 1px inside the icon's outer edge.
+        let bw = tokens::UF_BORDER;
+        let bar_r = Rect::new(
+            cx - cast_w * 0.5 + icon_sz * 0.5 + bw,
+            cy + bw,
+            cast_w - icon_sz - 2.0 * bw,
+            icon_sz - 2.0 * bw,
+        );
         let tint = if snap.cast_interruptible {
             tokens::CAST_INTERRUPT
         } else {
@@ -1256,7 +1317,9 @@ fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
         // Fill width = cast_frac of the track (thumb / leading edge tracks real progress).
         frame.bar(bar_r, Z_BARS + 15, snap.cast_frac, tint);
         if let Some(icon) = &snap.cast_icon {
-            let ir = Rect::new(bar_r.x - icon_sz - 2.0, bar_r.y, icon_sz, icon_sz);
+            // Icon well shares the bar's outer edge (top = cy, height = icon_sz) — its
+            // border_box border is *inside*, so its outer edge already matches.
+            let ir = Rect::new(bar_r.x - icon_sz - 2.0 - bw, cy, icon_sz, icon_sz);
             frame.border_box(ir, Z_BARS + 16, tokens::SLOT, tokens::BORDER);
             frame.quads.push(crate::quad::Quad {
                 rect: ir.inset(1.0),
@@ -1265,7 +1328,8 @@ fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
                 text: None,
-            });
+                corners: None,
+                });
         }
         let pad = 4.0;
         let font = 12.0;
@@ -1317,7 +1381,12 @@ fn minimap_chrome(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let chrome = MINIMAP_CHROME;
     // Border only — tiles sit in the hole via MinimapWidget.
     frame.border_box_w(
-        Rect::new(mm.x - chrome, mm.y - chrome, mm.w + chrome * 2.0, mm.h + chrome * 2.0),
+        Rect::new(
+            mm.x - chrome,
+            mm.y - chrome,
+            mm.w + chrome * 2.0,
+            mm.h + chrome * 2.0,
+        ),
         Z_MM,
         [0.0, 0.0, 0.0, 0.0],
         tokens::BORDER,
@@ -1425,12 +1494,12 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // Exact grid width (same 8-col rhythm as the bank); do not tier-bump.
     let w = pad * 2.0 + cols as f32 * (slot + gap);
     let h = crate::chrome::TITLE_H
-        + 4.0
+        + crate::chrome::GAP_TIGHT
         + filter_h
         + rows as f32 * (slot + gap)
-        + 4.0
+        + crate::chrome::GAP_TIGHT
         + footer_h
-        + 8.0;
+        + crate::chrome::BAND_GAP;
     let r = crate::chrome::panel_rect(
         state,
         snap,
@@ -1442,32 +1511,24 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     );
     crate::chrome::paint_chrome(frame, state, "bags", "背包", r);
     let z = state.panel_paint_z;
-    let bank = crate::chrome::title_btn_rect(r, 2.0, 44.0);
-    crate::chrome::paint_title_btn(
-        frame,
-        id::BAG_BANK,
-        bank,
-        z + 3,
-        "银行",
-        state.hover == Some(id::BAG_BANK),
-    );
-    let sort = crate::chrome::title_btn_rect(r, 1.0, 44.0);
-    crate::chrome::paint_title_btn(
-        frame,
+    // Sort: square icon button in the title strip (stack 1, left of close).
+    let sort = crate::chrome::title_btn_rect(r, 1.0, crate::chrome::TOOL_H);
+    frame.icon_button(
         id::BAG_SORT,
         sort,
         z + 3,
-        "整理",
+        "Ability_Whirlwind",
         state.hover == Some(id::BAG_SORT),
     );
 
     let filter_labels = ["全部", "装备", "消耗", "配方", "垃圾"];
-    let fw = ((r.w - pad * 2.0) / filter_labels.len() as f32).min(56.0);
+    // Full-width row: tabs evenly distribute across the panel, no 56px cap.
+    let fw = (r.w - pad * 2.0) / filter_labels.len() as f32;
     let tool_y = crate::chrome::after_title(r);
     let fy = tool_y + (filter_h - filter_btn_h) * 0.5;
     for (i, label) in filter_labels.iter().enumerate() {
         let hid = HitId(id::BAG_FILTER_BASE.0 + i as u32);
-        let fr = Rect::new(r.x + pad + i as f32 * (fw + 2.0), fy, fw, filter_btn_h);
+        let fr = Rect::new(r.x + pad + i as f32 * fw, fy, fw, filter_btn_h);
         frame.button(
             hid,
             fr,
@@ -1515,7 +1576,8 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                     texture: Some(tokens::icon(icon)),
                     uv: Some(tokens::ICON_CROP),
                     text: None,
-                });
+                    corners: None,
+                    });
             }
             if s.count > 1 {
                 frame.label_outlined(

@@ -25,12 +25,16 @@ pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     });
 
     let w = crate::chrome::width::M;
-    let has_alt = m.alt.is_some();
-    let has_cancel = m.cancel.is_some();
     let body_lines = m.body.lines().count().max(1);
     const TITLE_ICON: f32 = crate::chrome::list_row::ICON;
     const TITLE_H: f32 = 36.0;
-    let h = (TITLE_H + 10.0) + body_lines as f32 * 18.0 + if has_alt { 84.0 } else { 56.0 };
+    // Same band rhythm as every panel: title strip → BAND_GAP → body → BAND_GAP → footer band.
+    let h = TITLE_H
+        + crate::chrome::BAND_GAP
+        + body_lines as f32 * 18.0
+        + crate::chrome::BAND_GAP
+        + crate::chrome::FOOTER_H
+        + crate::chrome::PAD;
     let r = Rect::new(
         (snap.screen_w - w) * 0.5,
         (snap.screen_h - h) * 0.38,
@@ -45,18 +49,20 @@ pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         Z + 3,
         [0.0, 0.0, 0.0, 0.5],
     );
+    let title_rect = Rect::new(crate::chrome::content_x(r), r.y, crate::chrome::content_w(r), TITLE_H);
     let title_y = r.y + (TITLE_H - TITLE_ICON) * 0.5;
     if let Some(icon) = &m.icon {
         frame.quads.push(crate::quad::Quad {
-            rect: Rect::new(r.x + 12.0, title_y, TITLE_ICON, TITLE_ICON),
+            rect: Rect::new(title_rect.x, title_y, TITLE_ICON, TITLE_ICON),
             z: Z + 4,
             color: [1.0, 1.0, 1.0, 1.0],
             texture: Some(tokens::icon(icon)),
             uv: Some(tokens::ICON_CROP),
             text: None,
-        });
+            corners: None,
+            });
         frame.label_outlined(
-            Rect::new(r.x + 12.0 + TITLE_ICON + 8.0, r.y, r.w - 52.0, TITLE_H),
+            Rect::new(title_rect.x + TITLE_ICON + 8.0, r.y, title_rect.w - TITLE_ICON - 8.0, TITLE_H),
             Z + 4,
             m.title.clone(),
             14.0,
@@ -65,7 +71,7 @@ pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         );
     } else {
         frame.label_outlined(
-            Rect::new(r.x + 14.0, r.y, r.w - 28.0, TITLE_H),
+            title_rect,
             Z + 4,
             m.title.clone(),
             14.0,
@@ -73,10 +79,16 @@ pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             Align::Left,
         );
     }
-    let body_y0 = r.y + TITLE_H + 8.0;
+    // Align with the shared content column instead of the old 14/16 offsets.
+    let body_y0 = r.y + TITLE_H + crate::chrome::BAND_GAP;
     for (i, line) in m.body.lines().enumerate() {
         frame.label(
-            Rect::new(r.x + 16.0, body_y0 + i as f32 * 18.0, r.w - 32.0, 17.0),
+            Rect::new(
+                crate::chrome::content_x(r),
+                body_y0 + i as f32 * 18.0,
+                crate::chrome::content_w(r),
+                17.0,
+            ),
             Z + 4,
             line.to_string(),
             13.0,
@@ -85,8 +97,12 @@ pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         );
     }
 
-    let btn_y = r.bottom() - 40.0;
-    let btn_h = 28.0;
+    // Buttons ride the shared footer band ([`chrome::footer_band`]): BAND_GAP below the
+    // body, FOOTER_H tall. The dialog's height budget keeps a bottom [`PAD`] margin,
+    // but the shared band only leaves 4px — re-seat buttons so the bottom margin
+    // matches the content column (12px) instead of crowding the dialog edge.
+    let btn_h = crate::chrome::FOOTER_H;
+    let btn_y = r.bottom() - crate::chrome::PAD - btn_h;
     let gap = 10.0;
     let buttons: Vec<(crate::quad::HitId, &str, bool)> = {
         let mut v = Vec::new();
@@ -100,15 +116,13 @@ pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         v
     };
     let n = buttons.len().max(1) as f32;
-    let btn_w = ((r.w - 32.0 - gap * (n - 1.0)) / n).clamp(90.0, 160.0);
+    let btn_w = ((crate::chrome::content_w(r) - gap * (n - 1.0)) / n).clamp(90.0, 160.0);
     let total_w = n * btn_w + (n - 1.0) * gap;
-    let start_x = r.x + (r.w - total_w) * 0.5;
+    let start_x = crate::chrome::content_x(r) + (crate::chrome::content_w(r) - total_w) * 0.5;
     for (i, (hid, label, enabled)) in buttons.into_iter().enumerate() {
         let br = Rect::new(start_x + i as f32 * (btn_w + gap), btn_y, btn_w, btn_h);
         frame.button_enabled(hid, br, Z + 5, label, state.hover == Some(hid), enabled);
     }
-
-    let _ = (has_alt, has_cancel);
 }
 
 /// Whether ESC should decline the modal (death release cannot be dismissed).

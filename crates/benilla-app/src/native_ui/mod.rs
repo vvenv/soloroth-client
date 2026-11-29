@@ -245,7 +245,7 @@ fn farm_mode_zh(mode: &str) -> &'static str {
         "grind" => "打怪",
         "fish" => "钓鱼",
         "gather" => "采集",
-        "all" => "全能",
+        "all" => "自动",
         "fight" => "半自动",
         _ => "挂机",
     }
@@ -1648,6 +1648,11 @@ fn native_paint(
             } else {
                 benilla_ui::script::BlendMode::Blend
             };
+            // World-map player-facing chevron: soloroth-ui emits the fan corners directly
+            // (same idiom as the minimap player arrow); no texture, no UV.
+            let corners = q
+                .corners
+                .map(|c| c.map(|(x, y)| bevy::math::Vec2::new(x, y)));
             out.push(UiQuad {
                 rect,
                 z_key: z_of(q.z, false),
@@ -1655,6 +1660,7 @@ fn native_paint(
                 texture: tex,
                 uv,
                 blend,
+                corners,
                 ..Default::default()
             });
         }
@@ -1936,7 +1942,68 @@ fn world_unit_tooltip(
         }
     };
     lines.push(detail);
+    // 【可剥皮】line at the bottom when the unit carries `UNIT_FLAG_SKINNABLE` (creature corpse
+    // ready to skin): colour by the player's skinning skill vs the creature's required skill —
+    // same ramp as herb / ore nodes (`skill_ramp_tip_prefix`). Red when the spell is unknown.
+    if store.0.unit_flags() & UNIT_FLAG_SKINNABLE != 0 && !is_player {
+        let required = skinning_required_skill(level);
+        let color = player_skinning_value(src).map_or(SKIN_COLOR_UNKNOWN, |value| {
+            skill_difficulty_color(required, value)
+        });
+        lines.push(format!("{color}【可剥皮】"));
+    }
     Some(lines.join("\n"))
+}
+
+/// `UNIT_FIELD_FLAGS` bit 26 (vmangos `UnitDefines.h:517`): the corpse can be skinned.
+const UNIT_FLAG_SKINNABLE: u32 = 0x0400_0000;
+
+/// Red when the player has not learned Skinning (stock `GameTooltip`'s UNIT_SKINNABLE line).
+const SKIN_COLOR_UNKNOWN: &str = "|cffff2020";
+
+/// The skinning skill a creature of `level` requires (`0x529f60`-`0x529f7c`): 1 to level 10,
+/// then `(5·level − 50)·2` below 20, else `5·level`.
+fn skinning_required_skill(level: u32) -> i32 {
+    let level = level as i32;
+    if level <= 10 {
+        1
+    } else if level < 20 {
+        (5 * level - 50) * 2
+    } else {
+        5 * level
+    }
+}
+
+/// Player's current skinning skill value (0 when unknown), from the latched Skinning spell's
+/// `SKINNING` effect points — same read as [`crate::ui_items::requirements::player_req_state`].
+fn player_skinning_value(src: &SnapSources) -> Option<i32> {
+    let spell_id = src.learned.as_ref()?.skinning?;
+    let d = src.spells.as_ref()?.catalog.get(spell_id)?;
+    let e = d
+        .effects
+        .iter()
+        .position(|&e| e == benilla_formats::SPELL_EFFECT_SKINNING)?;
+    let me = src.self_guid.0.and_then(|g| src.objects.store(g));
+    let catalog = src.skill_lines.as_ref().map(|s| &s.catalog);
+    let skill = crate::spell::spell_skill_value(me.as_deref(), catalog, spell_id);
+    let v = d.effect_points_int(e, skill);
+    (v > 0).then_some(v)
+}
+
+/// Stock skill-difficulty ramp as a native `|cffRRGGBB` prefix (same colours as
+/// [`skill_ramp_tip_prefix`]): grey when out of skill-up range, green/yellow/orange/red by margin.
+fn skill_difficulty_color(required: i32, value: i32) -> &'static str {
+    if value >= required.wrapping_add(100) {
+        "|cff808080" // gray — no skill-up
+    } else if value >= required.wrapping_add(50) {
+        "|cff40c040" // green
+    } else if value >= required.wrapping_add(25) {
+        "|cffffff00" // yellow
+    } else if value >= required {
+        "|cffff8040" // orange
+    } else {
+        "|cffff2020" // red — cannot skin
+    }
 }
 
 fn world_corpse_tooltip(entity: Entity, src: &SnapSources) -> Option<String> {

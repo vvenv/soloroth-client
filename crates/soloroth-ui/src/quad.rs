@@ -56,6 +56,23 @@ pub struct Quad {
     pub uv: Option<[f32; 4]>,
     /// Optional label drawn as text on top of this rect (host lays out glyphs).
     pub text: Option<TextRun>,
+    /// Explicit screen corners (y-down px) drawn as a 4-vertex fan, bypassing `rect` geometry.
+    /// Used for the world-map player-facing chevron (same idiom as the minimap arrow).
+    pub corners: Option<[(f32, f32); 4]>,
+}
+
+impl Default for Quad {
+    fn default() -> Self {
+        Self {
+            rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            z: 0,
+            color: [1.0, 1.0, 1.0, 1.0],
+            texture: None,
+            uv: None,
+            text: None,
+            corners: None,
+        }
+    }
 }
 
 /// A short text run for the host font atlas.
@@ -104,6 +121,7 @@ impl Frame {
             texture: None,
             uv: None,
             text: None,
+            corners: None,
         });
     }
 
@@ -115,6 +133,7 @@ impl Frame {
             texture: Some(path.to_string()),
             uv,
             text: None,
+            corners: None,
         });
     }
 
@@ -169,12 +188,44 @@ impl Frame {
     }
 
     /// Soft drop under a panel (Adapta often has shadow off; keep subtle).
+    ///
+    /// `glow2` is a 128×16 strip whose alpha pattern repeats horizontally; stretching it over
+    /// the whole plate paints periodic vertical bands (and a round blotch) through the header
+    /// and body. Draw it only on the 3px ring between `content.outset(border_w)` and
+    /// `content.outset(border_w + 3.0)` — outside the border, never over the content — so the
+    /// pattern stays a soft edge and never tints the panel interior.
     pub fn backdrop_shadow(&mut self, content: Rect, z: u32, border_w: f32) {
-        let outer = content.outset(border_w + 3.0);
+        const SHADOW_W: f32 = 3.0;
+        let edge = content.outset(border_w);
+        let outer = edge.outset(SHADOW_W);
+        let band = [0.0, 0.0, 0.0, 0.35];
+        // Top / bottom strips span the full outer width so the ring corners close.
         self.textured(
-            outer,
+            Rect::new(outer.x, outer.y, outer.w, SHADOW_W),
             z,
-            [0.0, 0.0, 0.0, 0.35],
+            band,
+            tokens::GLOW_TEX,
+            None,
+        );
+        self.textured(
+            Rect::new(outer.x, edge.bottom(), outer.w, SHADOW_W),
+            z,
+            band,
+            tokens::GLOW_TEX,
+            None,
+        );
+        // Side strips run between the top and bottom edges (corners already covered above).
+        self.textured(
+            Rect::new(outer.x, edge.y, SHADOW_W, edge.h),
+            z,
+            band,
+            tokens::GLOW_TEX,
+            None,
+        );
+        self.textured(
+            Rect::new(edge.right(), edge.y, SHADOW_W, edge.h),
+            z,
+            band,
             tokens::GLOW_TEX,
             None,
         );
@@ -227,6 +278,7 @@ impl Frame {
                 align,
                 outline,
             }),
+            corners: None,
         });
     }
 
@@ -279,6 +331,7 @@ impl Frame {
             texture: Some(tokens::icon(icon)),
             uv: Some(tokens::ICON_CROP),
             text: None,
+            corners: None,
         });
         self.hits.push(Hit {
             id,
@@ -307,6 +360,7 @@ impl Frame {
             texture: Some(path.to_string()),
             uv: Some(uv),
             text: None,
+            corners: None,
         });
         self.hits.push(Hit {
             id,

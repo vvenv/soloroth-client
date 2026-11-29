@@ -22,6 +22,18 @@ pub const TOOL_H: f32 = 22.0;
 /// Default status footer height.
 pub const FOOTER_H: f32 = 20.0;
 
+/// Gap between stacked bands inside a panel (title → body, body → footer,
+/// section → section). Panels use [`GAP_TIGHT`] for toolbars right under the
+/// title and one full [`PAD`] for prose / body blocks — confirm dialogs share
+/// the larger one so body text never crowds the title strip. Declared as an
+/// alias of [`PAD`] so a padding change propagates to section gaps in one edit.
+pub const BAND_GAP: f32 = PAD;
+
+/// Tight gap for a toolbar / tab row sitting directly under the title strip
+/// (bag filter, spellbook tabs, bank grid). Distinct from [`BAND_GAP`], which
+/// is reserved for prose body sections.
+pub const GAP_TIGHT: f32 = 4.0;
+
 /// Width of one ‹ / › pager button (matches tab tool height rhythm).
 pub const PAGER_BTN_W: f32 = 26.0;
 
@@ -424,7 +436,8 @@ pub fn paint_bag_face_row(
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
                 text: None,
-            });
+                corners: None,
+                });
         } else if !face.purchased {
             let label = if face.buy_cost > 0 { "+" } else { "·" };
             frame.label_outlined(sr, z + 1, label, 16.0, tokens::TEXT_DIM, Align::Center);

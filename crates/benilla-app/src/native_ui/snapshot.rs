@@ -35,7 +35,7 @@ use crate::query_cache::Ask;
 use crate::spell::group_relation::GroupRoster;
 use crate::target::Selection;
 use crate::ui_action::{
-    spell_action_icon, ActionSlots, PlayerActions, Spells, MISSING_ITEM_ICON,
+    spell_action_icon, ActionSlots, LearnedAbilities, PlayerActions, Spells, MISSING_ITEM_ICON,
 };
 use crate::ui_bank::BankOpen;
 use crate::ui_gossip::GossipState;
@@ -48,7 +48,7 @@ use crate::ui_tradeskill::TradeSkillOpen;
 use crate::ui_craft::CraftOpen;
 use crate::ui_world_map::{WorldMapCatalog, WorldMapUiData};
 use crate::ui_spellbook::SkillLines;
-use crate::death::{DeathLatches, DeathNet, ReleaseTimer};
+use crate::death::{DeathLatches, DeathNet};
 use crate::ui_bind_confirm::{PendingBindOnUse, PendingEquip, PendingEquips};
 use crate::ui_party::GroupState;
 use crate::spell::cast_target::CastTargeting;
@@ -112,6 +112,8 @@ pub(super) struct SnapSources<'w, 's> {
     pub cooldowns: Option<Res<'w, Cooldowns>>,
     pub action_memory: Option<Res<'w, ActionStateMemory>>,
     pub skill_lines: Option<Res<'w, SkillLines>>,
+    /// The registrar's latches (skinning spell id, …) for world tooltips.
+    pub learned: Option<Res<'w, LearnedAbilities>>,
     pub spell_mods: Option<Res<'w, SpellModifiers>>,
     pub targeting: CastTargeting<'w, 's>,
     /// Cursor word for Disenchant / enchant scroll / poison item binds.
@@ -209,6 +211,7 @@ pub(super) fn build(
         snap.pos_x = wow[0];
         snap.pos_y = wow[1];
         snap.pos_z = wow[2];
+        snap.facing = player.facing();
     }
     fill_world_map(&mut snap, src, map_continent);
     snap.map_corpse = src.death_net.as_ref().and_then(|d| {
@@ -908,14 +911,9 @@ fn fill_modals(snap: &mut Snapshot, src: &SnapSources, me: Option<&ObjectStore>)
         let ghost = store.0.player_is_ghost();
         if dead && !ghost {
             // ReleaseTimer::At is Bevy elapsed time; skip a wrong wall-clock estimate here.
-            let body = match death_net.map(|n| &n.release) {
-                Some(ReleaseTimer::Off) => {
-                    "释放灵魂将在你最近的墓地复活。你的护甲和任何未与你的灵魂绑定的物品将会受到损伤，并且你将以虚弱的灵魂复活。".to_string()
-                }
-                _ => {
-                    "释放灵魂将在你最近的墓地复活。你的护甲和任何未与你的灵魂绑定的物品将会受到损伤，并且你将以虚弱的灵魂复活。\n\n（释放按钮在冷却结束后可用。）".to_string()
-                }
-            };
+            // The release button is always enabled (no client-side cooldown gate), so the body
+            // stays the same regardless of the arm bit; any timer would have to live on the button.
+            let body = "释放灵魂将在你最近的墓地复活。你的护甲和任何未与你的灵魂绑定的物品将会受到损伤，并且你将以虚弱的灵魂复活。".to_string();
             let alt = store
                 .0
                 .player_self_res_spell()
