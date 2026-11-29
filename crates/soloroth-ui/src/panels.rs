@@ -996,18 +996,12 @@ fn paint_craft_row(
         Align::Left,
     );
     if has_reag {
-        let reag_color = if row.available {
-            tokens::TEXT_DIM
-        } else {
-            tokens::COMBAT_BORDER
-        };
-        frame.label(
+        // Only short reagents go red; present mats stay dim even if tools / other mats fail.
+        paint_craft_reagents(
+            frame,
             Rect::new(text_x, text_y0 + NAME_H, text_w, REAG_H),
             state.panel_paint_z + 5,
-            clip_line(&row.reagents, text_w, 10.0),
-            10.0,
-            reag_color,
-            Align::Left,
+            &row.reagents,
         );
     }
     let qty = state.craft_qty(row.spell_id, row.num_available);
@@ -1047,6 +1041,78 @@ fn paint_craft_row(
         "全部",
         state.hover == Some(all_hid),
     );
+}
+
+/// Recipe reagents on one line: `铜锭×4，锡锭×1`. Red only when that reagent is short.
+fn paint_craft_reagents(
+    frame: &mut Frame,
+    rect: Rect,
+    z: u32,
+    reagents: &[crate::snapshot::CraftReagent],
+) {
+    const SIZE: f32 = 10.0;
+    const SEP: &str = "，";
+    const ELL: &str = "...";
+    let sep_w = tip_text_width(SEP, SIZE);
+    let ell_w = tip_text_width(ELL, SIZE);
+    let mut x = rect.x;
+    let mut first = true;
+    for (i, re) in reagents.iter().enumerate() {
+        let label = re.label();
+        let color = if re.short() {
+            tokens::COMBAT_BORDER
+        } else {
+            tokens::TEXT_DIM
+        };
+        let piece_w = tip_text_width(&label, SIZE);
+        let lead = if first { 0.0 } else { sep_w };
+        let more = i + 1 < reagents.len();
+        // Leave room for "..." when later reagents won't fit.
+        let reserve = if more { ell_w } else { 0.0 };
+        if x + lead + piece_w + reserve > rect.right() + 0.5 {
+            if !first {
+                frame.label(
+                    Rect::new(x, rect.y, (rect.right() - x).max(0.0), rect.h),
+                    z,
+                    ELL.to_string(),
+                    SIZE,
+                    tokens::TEXT_DIM,
+                    Align::Left,
+                );
+            } else {
+                frame.label(
+                    rect,
+                    z,
+                    clip_line(&label, rect.w, SIZE),
+                    SIZE,
+                    color,
+                    Align::Left,
+                );
+            }
+            return;
+        }
+        if !first {
+            frame.label(
+                Rect::new(x, rect.y, sep_w, rect.h),
+                z,
+                SEP.to_string(),
+                SIZE,
+                tokens::TEXT_DIM,
+                Align::Left,
+            );
+            x += sep_w;
+        }
+        frame.label(
+            Rect::new(x, rect.y, piece_w, rect.h),
+            z,
+            label,
+            SIZE,
+            color,
+            Align::Left,
+        );
+        x += piece_w;
+        first = false;
+    }
 }
 
 /// Character panel outer size (host seats the 3D booth from the same layout).

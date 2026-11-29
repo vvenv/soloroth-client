@@ -13,11 +13,11 @@ use benilla_formats::{SpellDisplay, SPELL_EFFECT_CREATE_ITEM};
 use benilla_world::world_map::CurrentMap;
 use soloroth_ui::snapshot::{
     AchSnap, ActionSlot, AuraSnap, BagPage, BagSlot, CharRow, CharStatsSnap, ConfirmDialogSnap,
-    ConfirmKind, CraftDifficulty, CraftRow, DungeonBossSnap, DungeonSnap, EquipSlotSnap, FarmSnap,
-    GossipOptionSnap, InspectSnap, ItemRow, KeybindSnap, LogLine, MapContinentSheetSnap,
+    ConfirmKind, CraftDifficulty, CraftReagent, CraftRow, DungeonBossSnap, DungeonSnap, EquipSlotSnap,
+    FarmSnap, GossipOptionSnap, InspectSnap, ItemRow, KeybindSnap, LogLine, MapContinentSheetSnap,
     MapCorpseSnap, MapLandmarkSnap, MapOverlaySnap, MapPlaceSnap, MapPoiSnap, MapZoneSnap,
-    OptionsSnap, SkillSnap, Snapshot,
-    SpellTabSnap, TalentNodeSnap, TalentTabSnap, TrackButtonSnap, UnitSnap,
+    OptionsSnap, SkillSnap, Snapshot, SpellTabSnap, TalentNodeSnap, TalentTabSnap, TrackButtonSnap,
+    UnitSnap,
 };
 use soloroth_ui::Mode;
 
@@ -1394,7 +1394,7 @@ fn fill_craft(snap: &mut Snapshot, src: &SnapSources, store: &ObjectStore) {
                     product_entry: craft_product_entry(d),
                     available: craft_row_available(d, store, &src.objects),
                     num_available,
-                    reagents: format_reagents(d, src.items.as_deref()),
+                    reagents: format_reagents(d, src.items.as_deref(), store, &src.objects),
                     difficulty,
                 })
             })
@@ -1450,7 +1450,7 @@ fn fill_craft(snap: &mut Snapshot, src: &SnapSources, store: &ObjectStore) {
                 product_entry,
                 available: craft_row_available(d, store, &src.objects),
                 num_available,
-                reagents: format_reagents(d, src.items.as_deref()),
+                reagents: format_reagents(d, src.items.as_deref(), store, &src.objects),
                 difficulty,
             })
         })
@@ -2959,19 +2959,30 @@ pub(super) fn with_equip_compare(
     lines.join("\n")
 }
 
-fn format_reagents(d: &SpellDisplay, items: Option<&Items>) -> String {
+fn format_reagents(
+    d: &SpellDisplay,
+    items: Option<&Items>,
+    store: &ObjectStore,
+    objects: &crate::net::Objects<'_, '_>,
+) -> Vec<CraftReagent> {
+    use crate::ui_items::{count_of, InventoryScope};
+
     d.reagents
         .iter()
         .filter(|(entry, count)| *entry != 0 && *count != 0)
-        .filter_map(|(entry, count)| {
+        .map(|(entry, need)| {
             let name = items
                 .and_then(|it| it.template(*entry, 0, Ask::Read))
                 .map(|t| t.name.clone())
                 .unwrap_or_else(|| format!("#{entry}"));
-            Some(format!("{name}×{count}"))
+            let have = count_of(&store.0, objects, *entry, InventoryScope::DEFAULT);
+            CraftReagent {
+                name,
+                need: *need,
+                have,
+            }
         })
-        .collect::<Vec<_>>()
-        .join("，")
+        .collect()
 }
 
 /// `GetTradeSkillIcon` (`0x4fdae0`): `EffectItemType[0]`'s item art, nil on miss / zero id —

@@ -152,6 +152,28 @@ pub enum CraftDifficulty {
     Trivial,
 }
 
+/// One recipe reagent for the craft list (`have` from bags; paint red when short).
+#[derive(Clone, Debug, Default)]
+pub struct CraftReagent {
+    pub name: String,
+    /// How many this recipe consumes.
+    pub need: u32,
+    /// How many the player's bags hold.
+    pub have: u32,
+}
+
+impl CraftReagent {
+    /// True when bags hold fewer than this recipe needs.
+    pub fn short(&self) -> bool {
+        self.have < self.need
+    }
+
+    /// List label (`铜锭×4`).
+    pub fn label(&self) -> String {
+        format!("{}×{}", self.name, self.need)
+    }
+}
+
 /// Tradeskill recipe row while the craft window is open.
 #[derive(Clone, Debug, Default)]
 pub struct CraftRow {
@@ -163,7 +185,8 @@ pub struct CraftRow {
     pub available: bool,
     /// Max crafts from bag reagents (`have / need` min); 0 when none / no reagents.
     pub num_available: u32,
-    pub reagents: String,
+    /// Reagents in display order; each paints red only when that item is short.
+    pub reagents: Vec<CraftReagent>,
     /// Skill-up chance band; paints the recipe name orange / yellow / green / gray.
     pub difficulty: CraftDifficulty,
 }

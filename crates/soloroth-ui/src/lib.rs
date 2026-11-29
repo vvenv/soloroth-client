@@ -225,7 +225,13 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         return Some(if row.reagents.is_empty() {
             row.name.clone()
         } else {
-            format!("{}\n{}", row.name, row.reagents)
+            let mats = row
+                .reagents
+                .iter()
+                .map(crate::snapshot::CraftReagent::label)
+                .collect::<Vec<_>>()
+                .join("，");
+            format!("{}\n{mats}", row.name)
         });
     }
     if (id::TRAINER_BASE.0..id::TRAINER_BASE.0 + 64).contains(&id.0) {
@@ -735,7 +741,11 @@ mod strip_tip_tests {
         snap.craft = vec![CraftRow {
             name: "铜锭".into(),
             product_entry: 2840,
-            reagents: "铜矿石×1".into(),
+            reagents: vec![crate::snapshot::CraftReagent {
+                name: "铜矿石".into(),
+                need: 1,
+                have: 2,
+            }],
             spell_id: 2657,
             available: true,
             num_available: 2,
