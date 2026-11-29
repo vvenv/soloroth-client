@@ -862,7 +862,7 @@ pub(super) fn apply(
         }
         Action::FeatCmd(raw) => {
             note_farm_cmd(farm, raw);
-            feat(raw, commands, log, spells, cast_reqs);
+            feat(raw, commands, log, spells, cast_reqs, frame_snap);
         }
         _ => {}
     }
@@ -911,6 +911,7 @@ fn feat(
     log: &mut NativeLog,
     spells: &NativeSpellIds,
     cast_reqs: &mut NativeCastReqs,
+    frame_snap: Option<&Snapshot>,
 ) {
     let id = HitId(raw);
     if (phit::BOTS.0..phit::BOTS.0 + product::BOTS_BTNS.len() as u32).contains(&raw) {
@@ -930,7 +931,18 @@ fn feat(
     if (phit::GM.0..phit::GM.0 + product::GM_BTNS.len() as u32).contains(&raw) {
         let i = (raw - phit::GM.0) as usize;
         if let Some(b) = product::GM_BTNS.get(i) {
-            say(commands, log, b.cmd);
+            // `.revive` 不带名字时只作用于"服务器认为的当前选中玩家"；客户端的 target 同步没落到
+            // 服务器 SelectionGuid 上时就会报「找不到玩家！」。目标确实是玩家（class/race 非 0）时
+            // 直接把名字带上，绕开这一跳；否则保持原命令（作用自己）。
+            let cmd = if b.cmd == ".revive" {
+                match player_target_name(frame_snap) {
+                    Some(name) => format!(".revive {name}"),
+                    None => b.cmd.to_string(),
+                }
+            } else {
+                b.cmd.to_string()
+            };
+            say(commands, log, &cmd);
         }
         return;
     }
@@ -1072,6 +1084,18 @@ fn say(commands: Option<&NetCommands>, log: &mut NativeLog, text: &str) {
             language: None,
         });
     }
+}
+
+/// 当前目标的玩家名，当且仅当目标是一个在线玩家（class/race 已知且有名字）。
+/// 与 `input.rs::unit_looks_player` 同一定义：bot/队友/其他真人都算玩家，怪物/NPC 不算。
+fn player_target_name(snap: Option<&Snapshot>) -> Option<String> {
+    let snap = snap?;
+    let t = &snap.target;
+    if !t.exists || t.name.is_empty() {
+        return None;
+    }
+    let is_player = t.class_id != 0 || t.race_id != 0;
+    is_player.then(|| t.name.clone())
 }
 
 /// `/autoloot …` product slash. `Some(None)` = handled locally; `Some(Some(cmd))` = also send
