@@ -1794,15 +1794,16 @@ mod tests {
     }
 
     #[test]
-    fn message_log_and_command_strip_share_height_and_edge_pad() {
+    fn message_log_and_command_strip_share_edge_pad() {
         let snap = filled_snap();
         let mut state = UiState::default();
         let frame = paint(Mode::World, &mut state, &snap);
         let (log_w, log_h) = crate::hud::message_log_outer();
         let (strip_w, strip_h) = crate::hud::command_strip_outer();
+        // Message log is taller than the 2-row command strip for readability.
         assert!(
-            (log_h - strip_h).abs() < 0.5,
-            "message log height {log_h} should match command strip {strip_h}"
+            log_h > strip_h + 1.0,
+            "message log height {log_h} should be taller than command strip {strip_h}"
         );
         assert!(
             log_w > strip_w + 1.0,
@@ -1813,28 +1814,34 @@ mod tests {
         let strip_outer_x = snap.screen_w - strip_w - edge;
         let strip_outer_y = snap.screen_h - strip_h - edge;
 
-        let log_border = frame.quads.iter().any(|q| {
+        // `backdrop` paints a border_ring of 1px (log) / 2px (strip) strips, not one
+        // full-size quad — assert the top strip (spans the full outer width) instead.
+        let log_bw = crate::tokens::UF_BORDER;
+        let log_top = frame.quads.iter().any(|q| {
             q.color == crate::tokens::BORDER
                 && (q.rect.x - edge).abs() < 0.5
                 && (q.rect.y - (snap.screen_h - log_h - edge)).abs() < 0.5
                 && (q.rect.w - log_w).abs() < 0.5
-                && (q.rect.h - log_h).abs() < 0.5
+                && (q.rect.h - log_bw).abs() < 0.5
         });
         assert!(
-            log_border,
-            "message log should paint a {log_w}x{log_h} outer border at bottom-left with edge pad {edge}"
+            log_top,
+            "message log should paint a top border strip at bottom-left with edge pad {edge}"
         );
 
-        let strip_border = frame.quads.iter().any(|q| {
+        // strip_w/strip_h are the outer dimensions (command_strip_outer); the top strip
+        // spans exactly that width at the outer top-left (strip_outer_x/y).
+        let strip_border_w = hud::CORNER_BORDER;
+        let strip_top = frame.quads.iter().any(|q| {
             q.color == crate::tokens::BORDER
                 && (q.rect.w - strip_w).abs() < 0.5
-                && (q.rect.h - strip_h).abs() < 0.5
+                && (q.rect.h - strip_border_w).abs() < 0.5
                 && (q.rect.x - strip_outer_x).abs() < 0.5
                 && (q.rect.y - strip_outer_y).abs() < 0.5
         });
         assert!(
-            strip_border,
-            "command strip should paint a {strip_w}x{strip_h} outer border at bottom-right"
+            strip_top,
+            "command strip should paint a top border strip at bottom-right"
         );
     }
 

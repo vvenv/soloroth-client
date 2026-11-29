@@ -320,12 +320,16 @@ impl Frame {
     }
 
     /// pfUI-style action square: border + cropped icon face (or empty well).
+    ///
+    /// Border width matches `hud::action_metrics().1` (3.0) so the bottom-right command strip
+    /// and panel sort buttons share the action-bar chrome — the old `clamp(2.0, ACTION_BORDER)`
+    /// formula capped at 4.0, making the strip hover thicker than the action bar.
     pub fn icon_button(&mut self, id: HitId, rect: Rect, z: u32, icon: &str, hover: bool) {
         let border = if hover { tokens::HOVER } else { tokens::BORDER };
-        let bw = (rect.w * 0.25).clamp(2.0, tokens::ACTION_BORDER);
-        self.border_box_w(rect, z, tokens::SLOT, border, bw);
+        const BW: f32 = 3.0;
+        self.border_box_w(rect, z, tokens::SLOT, border, BW);
         self.quads.push(Quad {
-            rect: rect.inset(bw),
+            rect: rect.inset(BW),
             z: z + 2,
             color: [1.0, 1.0, 1.0, 1.0],
             texture: Some(tokens::icon(icon)),

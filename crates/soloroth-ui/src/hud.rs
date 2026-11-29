@@ -1052,11 +1052,11 @@ pub(crate) fn command_strip_outer() -> (f32, f32) {
 }
 
 /// Bottom-left message log outer size: wider than the command strip so shout /
-/// system lines fit on one row; height stays matched for corner balance.
+/// system lines fit on one row; height is tuned for readability (≈5 lines).
 pub fn message_log_outer() -> (f32, f32) {
-    let (_strip_w, h) = command_strip_outer();
     // ~28 CJK glyphs at 11px + pad + scroll gutter.
-    (320.0, h)
+    // 5 lines × 15px line height + 2×5px Y pad + 2×1px backdrop inset + 2×1px UF border ≈ 92px.
+    (320.0, 92.0)
 }
 
 /// Bottom action cluster: left 4×3 + main + 主上 + right 4×3.
