@@ -566,6 +566,10 @@ fn paint_dungeon(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // Tabs→body gap uses PAD (tab row is DUNGEON_TAB_H).
     let list_y = tab_y + DUNGEON_TAB_H + crate::chrome::PAD;
     let row_h = 26.0;
+    // Same face as craft「制造」/「全部」(`panels::paint_craft_row`).
+    const BTN_W: f32 = 48.0;
+    const BTN_H: f32 = 22.0;
+    const BTN_GAP: f32 = 8.0;
     let list_bottom = r.bottom() - 8.0;
     let vis = (((list_bottom - list_y) / row_h).floor() as usize).clamp(1, VIS);
     for (j, d) in product::DUNGEONS.iter().skip(off).take(vis).enumerate() {
@@ -573,7 +577,13 @@ fn paint_dungeon(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         let yr = list_y + j as f32 * row_h;
         let go = HitId(phit::DUNGEON_GO.0 + i as u32);
         let reset = HitId(phit::DUNGEON_RESET.0 + i as u32);
-        let name_r = Rect::new(r.x + 12.0, yr, r.w - 100.0, row_h - 2.0);
+        let btn_x = r.right() - 12.0 - BTN_W;
+        let name_r = Rect::new(
+            r.x + 12.0,
+            yr,
+            (btn_x - BTN_GAP - (r.x + 12.0)).max(80.0),
+            row_h - 2.0,
+        );
         let hover_row = state.hover == Some(go);
         if hover_row {
             frame.fill(name_r, state.panel_paint_z + 4, [1.0, 0.82, 0.0, 0.12]);
@@ -600,25 +610,14 @@ fn paint_dungeon(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             rect: name_r,
             z: state.panel_paint_z + 6,
         });
-        let rr = Rect::new(r.right() - 80.0, yr, 64.0, row_h - 2.0);
-        let reset_hover = state.hover == Some(reset);
-        frame.label_outlined(
-            rr,
-            state.panel_paint_z + 5,
+        let btn_y = yr + ((row_h - 2.0) - BTN_H) * 0.5;
+        frame.button(
+            reset,
+            Rect::new(btn_x, btn_y, BTN_W, BTN_H),
+            state.panel_paint_z + 6,
             "重置",
-            11.0,
-            if reset_hover {
-                tokens::HOVER
-            } else {
-                tokens::TITLE
-            },
-            Align::Center,
+            state.hover == Some(reset),
         );
-        frame.hits.push(crate::quad::Hit {
-            id: reset,
-            rect: rr,
-            z: state.panel_paint_z + 6,
-        });
     }
 }
 

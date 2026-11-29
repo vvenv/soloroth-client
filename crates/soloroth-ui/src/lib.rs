@@ -1062,6 +1062,7 @@ mod tests {
         assert!(has_hit(&dungeon, phit::DUNGEON_TAB_LIST));
         assert!(has_hit(&dungeon, phit::DUNGEON_TAB_MAP));
         assert!(has_hit(&dungeon, phit::DUNGEON_GO));
+        assert!(has_hit(&dungeon, phit::DUNGEON_RESET));
 
         state.close_all_panels();
         state.gm_open = true;
@@ -1150,6 +1151,15 @@ mod tests {
             Action::OpenDungeon
         );
         assert!(state.dungeon_open);
+        // Row name /「重置」must reach the host feat path (`.go` / `.instance reset`).
+        assert_eq!(
+            click_snap(&mut state, phit::DUNGEON_GO, &snap),
+            Action::FeatCmd(phit::DUNGEON_GO.0)
+        );
+        assert_eq!(
+            click_snap(&mut state, phit::DUNGEON_RESET, &snap),
+            Action::FeatCmd(phit::DUNGEON_RESET.0)
+        );
 
         assert_eq!(
             click_snap(&mut state, id::TOGGLE_CHARACTER, &snap),
