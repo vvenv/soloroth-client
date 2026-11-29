@@ -192,8 +192,9 @@ fn paint_gm(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 
 fn paint_dungeon_map_body(frame: &mut Frame, state: &UiState, snap: &Snapshot, r: Rect) {
     let atlas = resolve_atlas(state, snap);
-    let body_top = crate::chrome::after_title(r) + crate::chrome::BAND_GAP;
-    let tool_y = body_top;
+    // Clear the shared tab row (24px) then PAD — same header/tabs/body rhythm.
+    const DUNGEON_TAB_H: f32 = 24.0;
+    let tool_y = crate::chrome::after_title(r) + DUNGEON_TAB_H + crate::chrome::PAD;
     let legend_w = 240.0;
     // Tool row is TOOL_H tall; a half-band gap then opens to the map canvas.
     let map_top = tool_y + crate::chrome::TOOL_H + crate::chrome::BAND_GAP * 0.5;
@@ -526,9 +527,10 @@ fn paint_dungeon(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         },
         if state.dungeon_map_tab { 560.0 } else { 460.0 },
     );
+    const DUNGEON_TAB_H: f32 = 24.0;
     let tab_y = crate::chrome::after_title(r);
-    let list_tab = Rect::new(crate::chrome::content_x(r), tab_y, 72.0, 24.0);
-    let map_tab = Rect::new(crate::chrome::content_x(r) + 76.0, tab_y, 72.0, 24.0);
+    let list_tab = Rect::new(crate::chrome::content_x(r), tab_y, 72.0, DUNGEON_TAB_H);
+    let map_tab = Rect::new(crate::chrome::content_x(r) + 76.0, tab_y, 72.0, DUNGEON_TAB_H);
     frame.button(
         phit::DUNGEON_TAB_LIST,
         list_tab,
@@ -561,7 +563,8 @@ fn paint_dungeon(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     }
 
     let lvl = snap.player.level;
-    let list_y = tab_y + 30.0;
+    // Tabs→body gap uses PAD (tab row is DUNGEON_TAB_H).
+    let list_y = tab_y + DUNGEON_TAB_H + crate::chrome::PAD;
     let row_h = 26.0;
     let list_bottom = r.bottom() - 8.0;
     let vis = (((list_bottom - list_y) / row_h).floor() as usize).clamp(1, VIS);
@@ -1026,8 +1029,11 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         420.0,
     );
 
-    let pet_tab = Rect::new(r.x + 12.0, r.y + 36.0, 80.0, 24.0);
-    let mount_tab = Rect::new(r.x + 96.0, r.y + 36.0, 80.0, 24.0);
+    const COMP_TAB_H: f32 = 24.0;
+    let tab_y = crate::chrome::after_title(r);
+    let cx0 = crate::chrome::content_x(r);
+    let pet_tab = Rect::new(cx0, tab_y, 80.0, COMP_TAB_H);
+    let mount_tab = Rect::new(cx0 + 84.0, tab_y, 80.0, COMP_TAB_H);
     frame.button(
         id::COMP_TAB_PET,
         pet_tab,
@@ -1044,9 +1050,10 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     );
     pager(frame, state, r);
 
+    let body_y = tab_y + COMP_TAB_H + crate::chrome::PAD;
     if list.is_empty() {
         frame.label(
-            Rect::new(r.x + 16.0, r.y + 80.0, r.w - 32.0, 24.0),
+            Rect::new(cx0, body_y, crate::chrome::content_w(r), 24.0),
             state.panel_paint_z + 4,
             "（还没有学会的）".to_string(),
             13.0,
@@ -1068,10 +1075,10 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     for (j, (idx, c)) in list.iter().skip(off).take(VIS).enumerate() {
         let col = j % cols;
         let row = j / cols;
-        let cx = crate::chrome::content_x(r) + col as f32 * pitch + pitch * 0.5;
+        let cx = cx0 + col as f32 * pitch + pitch * 0.5;
         let cr = Rect::new(
             cx - cell * 0.5,
-            r.y + 72.0 + row as f32 * row_pitch,
+            body_y + row as f32 * row_pitch,
             cell,
             cell,
         );
@@ -1225,7 +1232,7 @@ fn paint_achievements(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         crate::chrome::TOOL_H
     };
     let body_y = if tool_h > 0.0 {
-        after + tool_h + crate::chrome::GAP_TIGHT
+        after + tool_h + crate::chrome::PAD
     } else {
         after
     };

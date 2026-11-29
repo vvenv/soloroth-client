@@ -1605,8 +1605,9 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let footer_h = face_slot.max(crate::chrome::FOOTER_H);
     // Exact grid width (same 8-col rhythm as the bank); do not tier-bump.
     let w = pad * 2.0 + cols as f32 * (slot + gap);
+    // Header→tabs uses PAD (via after_title); body→footer stays tight + bottom BAND_GAP.
     let h = crate::chrome::TITLE_H
-        + crate::chrome::GAP_TIGHT
+        + crate::chrome::PAD
         + filter_h
         + rows as f32 * (slot + gap)
         + crate::chrome::GAP_TIGHT

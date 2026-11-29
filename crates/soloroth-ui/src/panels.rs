@@ -641,7 +641,7 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // Exact grid width (same 8-col rhythm as the B panel); do not tier-bump.
     let content_w = pad * 2.0 + cols as f32 * (slot + gap);
     let h = crate::chrome::TITLE_H
-        + crate::chrome::GAP_TIGHT
+        + crate::chrome::PAD
         + rows as f32 * (slot + gap)
         + crate::chrome::GAP_TIGHT
         + footer_h
@@ -1609,8 +1609,11 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const TAB_ICON_PAD: f32 = 4.0;
     const TAB_TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
     // Title + tabs above the canvas, plus bottom PAD (no tool row).
-    // Header→tabs gap equals PAD (12), same as the side / bottom inset.
-    const CHROME_H: f32 = 80.0;
+    // Header→tabs and tabs→canvas both use PAD, same as the side / bottom inset.
+    const CHROME_H: f32 = crate::chrome::TITLE_H
+        + crate::chrome::PAD
+        + TAB_H
+        + crate::chrome::PAD;
     const CANVAS_PAD: f32 = 24.0;
     let pitch = CELL + GAP;
     let grid_w = COLS as f32 * CELL + (COLS - 1) as f32 * GAP;
@@ -1629,8 +1632,8 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let r = panel_shell_size(frame, state, snap, "talents", &title, panel_w, panel_h);
     let cx = crate::chrome::content_x(r);
     let cw = crate::chrome::content_w(r);
-    // Header→tabs gap equals PAD (12), same as the side / bottom inset — not the tight 4px.
-    let tabs_y = r.y + crate::chrome::TITLE_H + crate::chrome::PAD;
+    // Header→tabs gap equals PAD, same as the side / bottom inset.
+    let tabs_y = crate::chrome::after_title(r);
 
     if snap.talent_tabs.is_empty() {
         frame.label(
@@ -1694,7 +1697,7 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         });
     }
 
-    let canvas_y = tabs_y + TAB_H + 4.0;
+    let canvas_y = tabs_y + TAB_H + crate::chrome::PAD;
     let canvas = Rect::new(
         cx,
         canvas_y,
@@ -2914,12 +2917,13 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const NAME_SIZE: f32 = 12.0;
     let rows_n = VIS.div_ceil(COLS);
     let tab_h = crate::chrome::TOOL_H;
+    // Header→tabs and tabs→body both use PAD (= BAND_GAP), matching talents / bags.
     let h = crate::chrome::TITLE_H
-        + crate::chrome::GAP_TIGHT
+        + crate::chrome::PAD
         + tab_h
-        + crate::chrome::BAND_GAP
+        + crate::chrome::PAD
         + rows_n as f32 * ROW_H
-        + crate::chrome::BAND_GAP;
+        + crate::chrome::PAD;
     let r = panel_shell_size(
         frame,
         state,
@@ -2963,7 +2967,7 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     }
     crate::chrome::paint_content_pager(frame, state, r, tab_y, tab_h, state.panel_paint_z + 4);
 
-    let list_y0 = tab_y + tab_h + crate::chrome::BAND_GAP;
+    let list_y0 = tab_y + tab_h + crate::chrome::PAD;
     if snap.spells.is_empty() {
         frame.label(
             Rect::new(crate::chrome::content_x(r), list_y0, crate::chrome::content_w(r), 24.0),
@@ -3323,8 +3327,8 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const GREET_LINE: f32 = 18.0;
     const ROW_H: f32 = 34.0;
     const ICON: f32 = 18.0;
-    // Body sits a full band gap under the title strip (after_title's +4 was too tight for prose).
-    const GREET_TOP: f32 = crate::chrome::BAND_GAP;
+    // Body sits a full PAD under the title strip (same as after_title / other panels).
+    const GREET_TOP: f32 = crate::chrome::PAD;
     let total = snap.gossip.len();
     // Keep list_offset aligned with the painted page (leftover › from another panel
     // used to make every option click look up past the end and do nothing).

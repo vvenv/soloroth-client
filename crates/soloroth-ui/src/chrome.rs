@@ -1,7 +1,9 @@
 //! Shared panel chrome: title bar, close button, drag seat, and content bands.
 //!
 //! Panels share one column: header (title) → optional toolbar/tabs → body → footer.
-//! Horizontal content uses [`PAD`] on both sides so tabs, body, and footer line up.
+//! Horizontal content uses [`PAD`] on both sides so tabs, body, and footer line up;
+//! vertical gaps between those bands also use [`PAD`] (via [`after_title`] /
+//! [`BAND_GAP`]).
 //! Pager seat: with tabs, ‹ › share the tab/tool row ([`paint_content_pager`]);
 //! without tabs, ‹ › sit in the title strip left of close ([`paint_title_pager`]).
 
@@ -22,16 +24,15 @@ pub const TOOL_H: f32 = 22.0;
 /// Default status footer height.
 pub const FOOTER_H: f32 = 20.0;
 
-/// Gap between stacked bands inside a panel (title → body, body → footer,
-/// section → section). Panels use [`GAP_TIGHT`] for toolbars right under the
-/// title and one full [`PAD`] for prose / body blocks — confirm dialogs share
-/// the larger one so body text never crowds the title strip. Declared as an
-/// alias of [`PAD`] so a padding change propagates to section gaps in one edit.
+/// Gap between stacked bands inside a panel (title → tabs → body → footer,
+/// section → section). Same value as [`PAD`] so side inset and vertical band
+/// gaps stay in lockstep — confirm dialogs and list panels share it so body
+/// text never crowds the title strip.
 pub const BAND_GAP: f32 = PAD;
 
-/// Tight gap for a toolbar / tab row sitting directly under the title strip
-/// (bag filter, spellbook tabs, bank grid). Distinct from [`BAND_GAP`], which
-/// is reserved for prose body sections.
+/// Tight gap for control-internal spacing (‹ › pair, dense HUD menus, option
+/// section guts). Panel band gaps (header / tabs / body) use [`PAD`] /
+/// [`BAND_GAP`], not this.
 pub const GAP_TIGHT: f32 = 4.0;
 
 /// Width of one ‹ / › pager button (matches tab tool height rhythm).
@@ -151,9 +152,10 @@ pub fn content_band(panel: Rect, y: f32, h: f32) -> Rect {
     Rect::new(content_x(panel), y, content_w(panel), h)
 }
 
-/// Y of the first row under the title strip (tabs / toolbar).
+/// Y of the first row under the title strip (tabs / toolbar / body).
+/// Uses [`PAD`] so the header→content gap matches the side inset.
 pub fn after_title(panel: Rect) -> f32 {
-    panel.y + TITLE_H + 4.0
+    panel.y + TITLE_H + PAD
 }
 
 /// Footer strip along the bottom of the panel (content-aligned).
