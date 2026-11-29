@@ -56,10 +56,23 @@ pub fn pager_left(panel: Rect) -> f32 {
 /// bars, bag grid, micro menu, auras) and marker glyphs stay denser.
 pub mod list_row {
     pub const H: f32 = 44.0;
+    /// Gap between stacked row faces (leftover inside each pitch).
+    pub const ROW_GAP: f32 = 4.0;
+    /// Face height inside one pitch (`H - ROW_GAP`).
+    pub const FACE: f32 = H - ROW_GAP;
     pub const ICON: f32 = 28.0;
     pub const ICON_PAD: f32 = 8.0;
     /// Gap between icon well and name / reagents.
     pub const TEXT_GAP: f32 = 8.0;
+
+    /// Vertical span of `n` painted faces at pitch [`H`] (last face, no trailing gap).
+    pub fn stack_h(n: usize) -> f32 {
+        if n == 0 {
+            0.0
+        } else {
+            (n - 1) as f32 * H + FACE
+        }
+    }
 }
 
 /// Fixed shell width tiers. Size each panel to its content, then pick the nearest
@@ -159,8 +172,9 @@ pub fn after_title(panel: Rect) -> f32 {
 }
 
 /// Footer strip along the bottom of the panel (content-aligned).
+/// Bottom inset is [`PAD`], same as the side / top content inset.
 pub fn footer_band(panel: Rect, h: f32) -> Rect {
-    content_band(panel, panel.bottom() - h - 4.0, h)
+    content_band(panel, panel.bottom() - h - PAD, h)
 }
 
 /// Body band between a top chrome row and the footer.

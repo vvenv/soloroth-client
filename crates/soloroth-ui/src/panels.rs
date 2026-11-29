@@ -730,9 +730,10 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     }
 
     // Footer: bank-bag faces only (no「银行背包」label — same as the B panel).
+    // Bottom inset = chrome PAD; horizontal matches the grid's local `pad`.
     let footer = Rect::new(
         r.x + pad,
-        r.bottom() - footer_h - 4.0,
+        r.bottom() - footer_h - crate::chrome::PAD,
         r.w - pad * 2.0,
         footer_h,
     );
@@ -765,8 +766,8 @@ fn paint_craft(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     } else {
         base.to_string()
     };
-    // Height from page size — fixed 520 left the 12th row past the shell.
-    let h = LIST_TOP + VIS as f32 * ROW_H + crate::chrome::BAND_GAP;
+    // Height from page size — face stack + bottom PAD (no trailing row gap).
+    let h = LIST_TOP + crate::chrome::list_row::stack_h(VIS) + crate::chrome::PAD;
     let r = panel_shell_size(frame, state, snap, "craft", &title, crate::chrome::width::L, h);
     // ☐材料齐备 left of ‹ › (title strip).
     paint_craft_have_mats(frame, state, r);
@@ -2917,12 +2918,14 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const NAME_SIZE: f32 = 12.0;
     let rows_n = VIS.div_ceil(COLS);
     let tab_h = crate::chrome::TOOL_H;
-    // Header→tabs and tabs→body both use PAD (= BAND_GAP), matching talents / bags.
+    // Header→tabs / tabs→body / body→bottom all use PAD. List height is face
+    // stack (no trailing ROW_GAP) so the bottom inset equals PAD exactly.
+    let list_h = crate::chrome::list_row::stack_h(rows_n);
     let h = crate::chrome::TITLE_H
         + crate::chrome::PAD
         + tab_h
         + crate::chrome::PAD
-        + rows_n as f32 * ROW_H
+        + list_h
         + crate::chrome::PAD;
     let r = panel_shell_size(
         frame,
@@ -2996,7 +2999,7 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             cx0 + c as f32 * (col_w + col_gap),
             list_y0 + row_i as f32 * ROW_H,
             col_w,
-            ROW_H - 4.0,
+            crate::chrome::list_row::FACE,
         );
         let hid = HitId(phit::SPELL_CAST.0 + j as u32);
         let border = if state.hover == Some(hid) {
@@ -3152,9 +3155,8 @@ fn item_list(
         state.list_offset = off;
     }
     let rows_n = VIS.div_ceil(COLS);
-    // Title + body (ROW_H-4 each, ROW_H pitch) + bottom. Header→body gap equals the
-    // side/bottom PAD — not the tight toolbar gap — so the column reads evenly on all four sides.
-    let list_h = (rows_n as f32 - 1.0).max(0.0) * ROW_H + (ROW_H - 4.0);
+    // Title + body faces + bottom. Header→body and body→bottom both use PAD.
+    let list_h = crate::chrome::list_row::stack_h(rows_n);
     let h = crate::chrome::TITLE_H + crate::chrome::PAD + list_h + crate::chrome::PAD;
     let r = panel_shell_size(frame, state, snap, key, title, crate::chrome::width::L, h.max(200.0));
     list_pager(frame, state, r);
@@ -3195,7 +3197,7 @@ fn item_list(
             cx0 + c as f32 * (col_w + col_gap),
             list_y0 + row_i as f32 * ROW_H,
             col_w,
-            ROW_H - 4.0,
+            crate::chrome::list_row::FACE,
         );
         let hid = HitId(base.0 + i as u32);
         let border = if state.hover == Some(hid) {

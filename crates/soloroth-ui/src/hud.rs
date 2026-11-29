@@ -1712,10 +1712,11 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         }
     }
 
-    // Footer: equipped bag faces (left) + purse (right).
+    // Footer: equipped bag faces (left) + purse (right). Bottom inset = chrome PAD
+    // (horizontal still uses the bag grid's local `pad`).
     let footer = Rect::new(
         r.x + pad,
-        r.bottom() - footer_h - 4.0,
+        r.bottom() - footer_h - crate::chrome::PAD,
         r.w - pad * 2.0,
         footer_h,
     );
