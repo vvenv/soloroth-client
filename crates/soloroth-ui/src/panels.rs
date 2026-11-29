@@ -2406,10 +2406,25 @@ pub(crate) fn continent_index_at_world_uv(snap: &Snapshot, u: f32, v: f32) -> Op
 }
 
 /// Smallest continent zone whose WorldMapArea rect contains the canvas UV.
+///
+/// Prefers the continent's zone bitmap (`<Continent>.zmp` via `snap.map_zone_grid`), the same
+/// law the reference's `UpdateMapHighlight` / `ProcessMapClick` share (`0x4a6ec0`): its cells
+/// are the real coastlines, so hovering a coast strip (e.g. 贫瘠之地 beside 莫高雷 / 无尽之海)
+/// names the right zone. The loc-rect boxes are only a fallback when no bitmap ships; their
+/// overlaps at coasts are exactly what made the hover name the neighbor a cell away.
 pub(crate) fn zone_index_at_uv(snap: &Snapshot, u: f32, v: f32) -> Option<usize> {
     let (cl, cr, ct, cb) = snap.map_continent_rect;
     if (cl - cr).abs() < 1.0 || (ct - cb).abs() < 1.0 {
         return None;
+    }
+    if !snap.map_zone_grid.is_empty() {
+        let cell = area_grid_cell((cl, cr, ct, cb), u, v)?;
+        let zi = snap.map_zone_grid.get(cell).copied().unwrap_or(0);
+        if zi == 0 {
+            return None;
+        }
+        let i = zi as usize - 1;
+        return (i < snap.map_zones.len()).then_some(i);
     }
     let wy = cl - (cl - cr) * u;
     let wx = ct - (ct - cb) * v;
@@ -2430,6 +2445,40 @@ pub(crate) fn zone_index_at_uv(snap: &Snapshot, u: f32, v: f32) -> Option<usize>
         }
     }
     best.map(|(i, _)| i)
+}
+
+/// The reference's `0x4a6ec0` cell law, copied from the script side (`area_grid_cell`): clamp
+/// the UV, un-lerp through the continent's loc rect to world coordinates, scale by
+/// `1/(64·533.33)` (K below), range-check, and index `col - row·128`. The grid the hover or
+/// click then reads is the continent's own (`snap.map_zone_grid`).
+fn area_grid_cell(loc: (f32, f32, f32, f32), u: f32, v: f32) -> Option<usize> {
+    const K: f32 = 2.929_687_6e-5;
+    let (left, right, top, bottom) = loc;
+    let clamp01 = |p: f32| {
+        if p >= 1.0 {
+            1.0
+        } else if p >= 0.0 {
+            p
+        } else {
+            0.0
+        }
+    };
+    let (u, v) = (clamp01(u), clamp01(v));
+    let span_u = left - right;
+    let span_v = top - bottom;
+    if span_u == 0.0 || span_v == 0.0 {
+        return None;
+    }
+    let f1 = 0.5 - ((1.0 - u) * span_u + right) * K;
+    let f2 = 0.5 - ((1.0 - v) * span_v + bottom) * K;
+    if !(0.0..=1.0).contains(&f1) || !(0.0..=1.0).contains(&f2) {
+        return None;
+    }
+    let col = (f1 * 128.0) as i32; // __ftol: truncate toward zero
+    let row = (f2 * -128.0) as i32;
+    usize::try_from(col - row * 128)
+        .ok()
+        .filter(|&i| i < 128 * 128)
 }
 
 fn paint_options(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {

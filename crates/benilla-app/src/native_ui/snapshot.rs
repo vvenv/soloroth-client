@@ -553,6 +553,9 @@ fn fill_world_map(snap: &mut Snapshot, src: &SnapSources, map_continent: usize) 
     };
     snap.map_continent_file = cont.map_file.clone();
     snap.map_continent_rect = cont.loc_rect;
+    // The hover/click law the reference uses (`0x4a6ec0`): the continent's zone bitmap, not the
+    // loc rects' bounding boxes, which overlap at coasts and so misname the hover region.
+    snap.map_zone_grid = cont.zone_grid.clone();
     // Stock OnShow → SetMapToCurrentZone: continent + zone from map id + committed top area.
     if let Some(data) = src.world_map_data.as_ref() {
         let top = src.committed_zone.as_ref().and_then(|z| z.0);

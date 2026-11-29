@@ -14,7 +14,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, RawHandleWrapper};
 use soloroth_ui::input::{self, Action};
-use soloroth_ui::quad::{Align, Frame as SoloFrame};
+use soloroth_ui::quad::{Align, Frame as SoloFrame, HitId as SoloHitId};
 use soloroth_ui::snapshot::BagSlot;
 use soloroth_ui::state::UiState;
 use soloroth_ui::{paint, Mode};
@@ -2608,8 +2608,17 @@ fn native_pointer(
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let snap = &frame_snap.0;
     if buttons.just_pressed(MouseButton::Left) {
-        if let Some(id) = input::hit_test(&hits.0, pos.x, pos.y) {
+        let hit = input::hit_test(&hits.0, pos.x, pos.y);
+        // Empty-hit clicks still route through click_snap: they dismiss open popups
+        // (map ops menu, unit menu, farm dropdown) and then fall through as a world click.
+        let id = hit.unwrap_or(SoloHitId(0));
+        if let Some(id) = hit {
             click_consumed.0 = true;
+            // Draggable title bar (map header etc.) must also dismiss open popups —
+            // it short-circuits below before reaching the click_snap dismiss path.
+            if id == soloroth_ui::state::id::PANEL_DRAG && state.0.map_menu.is_some() {
+                state.0.map_menu = None;
+            }
             let _ = input::raise_panel_at(&mut state.0, pos.x, pos.y);
             if id == soloroth_ui::state::id::PANEL_DRAG
                 && input::begin_panel_drag(&mut state.0, pos.x, pos.y)
@@ -2640,52 +2649,52 @@ fn native_pointer(
             {
                 return;
             }
-            let action = if state.0.items_open {
-                if let Some(row) = item_result_row(id) {
-                    input::click_item_result(&mut state.0, row, shift)
-                } else {
-                    state.0.item_search_focus = false;
-                    input::click_snap(&mut state.0, id, snap)
-                }
-            } else if state.0.teleport_open {
-                if let Some(row) = tele_result_row(id) {
-                    input::click_tele_result(&mut state.0, row, shift)
-                } else {
-                    state.0.tele_search_focus = false;
-                    input::click_snap(&mut state.0, id, snap)
-                }
-            } else if state.0.spellbook_open {
-                if let Some(row) = spellbook_row(id) {
-                    input::spellbook_click(&state.0, row, shift, snap)
-                } else {
-                    input::click_snap(&mut state.0, id, snap)
-                }
-            } else if state.0.companions_open
-                && (soloroth_ui::product::hit::COMP.0
-                    ..soloroth_ui::product::hit::COMP.0
-                        + soloroth_ui::product::COMPANIONS.len() as u32)
-                    .contains(&id.0)
-            {
-                input::companion_click(id, shift, snap)
-            } else if state.0.bags_open
-                && shift
-                && (soloroth_ui::state::id::BAG_BASE.0
-                    ..soloroth_ui::state::id::BAG_BASE.0 + soloroth_ui::state::id::BAG_SLOT_COUNT)
-                    .contains(&id.0)
-            {
-                input::bag_shift_click(&state.0, id.0 - soloroth_ui::state::id::BAG_BASE.0)
+        }
+        let action = if state.0.items_open {
+            if hit.is_some_and(|row_id| item_result_row(row_id).is_some()) {
+                input::click_item_result(&mut state.0, item_result_row(id).unwrap(), shift)
+            } else {
+                state.0.item_search_focus = false;
+                input::click_snap(&mut state.0, id, snap)
+            }
+        } else if state.0.teleport_open {
+            if hit.is_some_and(|row_id| tele_result_row(row_id).is_some()) {
+                input::click_tele_result(&mut state.0, tele_result_row(id).unwrap(), shift)
+            } else {
+                state.0.tele_search_focus = false;
+                input::click_snap(&mut state.0, id, snap)
+            }
+        } else if state.0.spellbook_open {
+            if hit.is_some_and(|row_id| spellbook_row(row_id).is_some()) {
+                input::spellbook_click(&state.0, spellbook_row(id).unwrap(), shift, snap)
             } else {
                 input::click_snap(&mut state.0, id, snap)
-            };
-            if sinks.apply(action, state.0.glue_selected, &mut state.0) {
-                exit.write(AppExit::Success);
             }
-            if state.0.items_open {
-                items_prefs::save(&items_prefs::ItemsPrefs::from_state(&state.0));
-            }
-            if state.0.teleport_open {
-                tele_prefs::save(&tele_prefs::TelePrefs::from_state(&state.0));
-            }
+        } else if hit.is_some_and(|hid| state.0.companions_open
+            && (soloroth_ui::product::hit::COMP.0
+                ..soloroth_ui::product::hit::COMP.0
+                    + soloroth_ui::product::COMPANIONS.len() as u32)
+                .contains(&hid.0))
+        {
+            input::companion_click(id, shift, snap)
+        } else if state.0.bags_open
+            && shift
+            && hit.is_some_and(|hid| (soloroth_ui::state::id::BAG_BASE.0
+                ..soloroth_ui::state::id::BAG_BASE.0 + soloroth_ui::state::id::BAG_SLOT_COUNT)
+                .contains(&hid.0))
+        {
+            input::bag_shift_click(&state.0, id.0 - soloroth_ui::state::id::BAG_BASE.0)
+        } else {
+            input::click_snap(&mut state.0, id, snap)
+        };
+        if sinks.apply(action, state.0.glue_selected, &mut state.0) {
+            exit.write(AppExit::Success);
+        }
+        if state.0.items_open {
+            items_prefs::save(&items_prefs::ItemsPrefs::from_state(&state.0));
+        }
+        if state.0.teleport_open {
+            tele_prefs::save(&tele_prefs::TelePrefs::from_state(&state.0));
         }
     }
     // Stock DELETE_ITEM arms on release after CameraOrSelectOrMoveStop: arming on press
@@ -2797,6 +2806,11 @@ fn native_pointer(
                     let _ = sinks.apply(action, state.0.glue_selected, &mut state.0);
                 }
             }
+        } else if state.0.map_menu.is_some() {
+            // Right-click off the map canvas closes the ops menu (left-click path
+            // already does this via click_snap).
+            state.0.map_menu = None;
+            click_consumed.0 = true;
         } else if state.0.unit_menu.is_some() {
             state.0.unit_menu = None;
             click_consumed.0 = true;

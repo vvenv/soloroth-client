@@ -698,6 +698,9 @@ pub struct Snapshot {
     pub map_continent_rect: (f32, f32, f32, f32),
     /// Zones for the selected continent: (name, map_id, center_x, center_y).
     pub map_zones: Vec<MapZoneSnap>,
+    /// The selected continent's 128×128 zone bitmap (`<Continent>.zmp`), 1-based indices into
+    /// [`Self::map_zones`], 0 for none; empty when no bitmap ships, leaving the rect fallback.
+    pub map_zone_grid: Vec<u16>,
     /// Player's continent index for map open (`SetMapToCurrentZone`); `None` → Azeroth sheet.
     pub map_player_continent: Option<usize>,
     /// Player's zone index on that continent; `None` = continent overview.

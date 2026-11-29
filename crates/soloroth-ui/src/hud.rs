@@ -1027,7 +1027,7 @@ fn sync_log_scroll(state: &mut UiState, len: usize, page: usize) {
 /// Also used by the bottom-right command strip so its icons match MultiBarRight.
 pub(crate) fn action_metrics() -> (f32, f32, f32, f32) {
     let face = 17.0;
-    let border_w = 4.0;
+    let border_w = 3.0;
     let slot = face + border_w * 2.0;
     let gap = 1.0;
     (face, border_w, slot, gap)
