@@ -406,7 +406,7 @@ pub(super) fn build(
             .flatten()
     });
 
-    // Main 0..12 + BottomLeft 12..24 + BottomRight 24..36 (soloroth_ui::action_ui_to_wire).
+    // Main 0..12 + 主上 12..24 + left 24..42 + right 42..60 (soloroth_ui::action_ui_to_wire).
     snap.actions = (0..soloroth_ui::state::id::ACTION_SLOT_COUNT)
         .map(|ui| {
             action_face(

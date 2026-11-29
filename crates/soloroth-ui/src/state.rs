@@ -9,15 +9,24 @@ use crate::quad::{HitId, Rect};
 /// Minimal drag payload for bag / spell / equip / action-bar moves (host completes wire).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragPayload {
-    Bag { page: usize, index: u32 },
+    Bag {
+        page: usize,
+        index: u32,
+    },
     /// Bank vault / bank-bag grid slot lifted for place / swap.
-    Bank { index: u32 },
+    Bank {
+        index: u32,
+    },
     /// Equipped / bank bag face lifted for unequip or swap (`wire_slot` 19–22 / 63–68).
-    BagFace { wire_slot: u8 },
+    BagFace {
+        wire_slot: u8,
+    },
     Spell(u32),
     Equip(u8),
     /// 0-based wire ActionButton slot lifted from the bar.
-    Action { wire: u8 },
+    Action {
+        wire: u8,
+    },
 }
 
 /// Left-button press that may promote to a cursor drag after a short move.
@@ -673,14 +682,17 @@ impl Default for UiState {
 
 /// UI action-strip index → 0-based wire ActionButton slot (1.12 MultiBar).
 ///
-/// `0..12` main, `12..24` MultiBarBottomLeft (主上, wire 60–71),
-/// `24..36` MultiBarLeft (左, wire 36–47), `36..48` MultiBarRight (右, wire 24–35).
+/// `0..12` main (wire 0–11), `12..24` 主上 (wire 60–71).
+/// Left `24..42` (6×3): wire 36–53 (MultiBarLeft 36–47, then BottomRight 48–53).
+/// Right `42..60` (6×3): wire 24–35 (MultiBarRight), then BottomRight 54–59.
+/// Stance pages (wire 72–119) and main page 2 (12–23) stay unused.
 pub fn action_ui_to_wire(ui: u32) -> u8 {
     match ui {
         0..=11 => ui as u8,
         12..=23 => (60 + (ui - 12)) as u8,
-        24..=35 => (36 + (ui - 24)) as u8,
-        36..=47 => (24 + (ui - 36)) as u8,
+        24..=41 => (36 + (ui - 24)) as u8,
+        42..=53 => (24 + (ui - 42)) as u8,
+        54..=59 => (54 + (ui - 54)) as u8,
         _ => 0,
     }
 }
@@ -737,7 +749,7 @@ pub mod id {
     pub const OPT_LOOT_FX: HitId = HitId(51);
     pub const ACTION_BASE: HitId = HitId(100);
     /// Main + 主上 + left + right (see [`crate::action_ui_to_wire`]).
-    pub const ACTION_SLOT_COUNT: u32 = 48;
+    pub const ACTION_SLOT_COUNT: u32 = 60;
     pub const UNIT_PLAYER: HitId = HitId(1050);
     pub const UNIT_TARGET: HitId = HitId(1051);
     pub const UNIT_PET: HitId = HitId(1052);
@@ -855,4 +867,31 @@ pub mod id {
     pub const MESSAGE_LOG: HitId = HitId(1497);
     pub const LOG_SCROLL_UP: HitId = HitId(1498);
     pub const LOG_SCROLL_DOWN: HitId = HitId(1499);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::action_ui_to_wire;
+
+    #[test]
+    fn side_bars_18_do_not_share_wire_slots() {
+        let mut seen = [false; 72];
+        for ui in 0..60u32 {
+            let w = usize::from(action_ui_to_wire(ui));
+            assert!(w < 72, "ui {ui} -> wire {w}");
+            assert!(!seen[w], "ui {ui} collides on wire {w}");
+            seen[w] = true;
+        }
+        assert_eq!(action_ui_to_wire(0), 0);
+        assert_eq!(action_ui_to_wire(11), 11);
+        assert_eq!(action_ui_to_wire(12), 60);
+        assert_eq!(action_ui_to_wire(23), 71);
+        assert_eq!(action_ui_to_wire(24), 36);
+        assert_eq!(action_ui_to_wire(41), 53);
+        assert_eq!(action_ui_to_wire(42), 24);
+        assert_eq!(action_ui_to_wire(53), 35);
+        assert_eq!(action_ui_to_wire(54), 54);
+        assert_eq!(action_ui_to_wire(59), 59);
+        assert!(!seen[12] && !seen[23], "main page 2 stays free");
+    }
 }

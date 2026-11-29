@@ -234,12 +234,27 @@ fn new_spell_toasts(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     let row_h = 48.0;
     let gap = 6.0;
     // Sit just under the achievement toast when it is up, else at the same seat.
-    let base_y = if snap.achievements.toasts.is_empty() { 48.0 } else { 48.0 + row_h + gap };
+    let base_y = if snap.achievements.toasts.is_empty() {
+        48.0
+    } else {
+        48.0 + row_h + gap
+    };
     for (i, sp) in snap.new_spells.iter().enumerate() {
-        let content = Rect::new((snap.screen_w - w) * 0.5, base_y + i as f32 * (row_h + gap), w, row_h);
+        let content = Rect::new(
+            (snap.screen_w - w) * 0.5,
+            base_y + i as f32 * (row_h + gap),
+            w,
+            row_h,
+        );
         let z = 379 + i as u32;
         frame.backdrop_shadow(content, z, tokens::UF_BORDER);
-        frame.backdrop(content, z + 1, tokens::PANEL, tokens::HOVER, tokens::UF_BORDER);
+        frame.backdrop(
+            content,
+            z + 1,
+            tokens::PANEL,
+            tokens::HOVER,
+            tokens::UF_BORDER,
+        );
 
         // Icon (drag source).
         let icon_r = Rect::new(content.x + 8.0, content.y + 8.0, 32.0, 32.0);
@@ -286,7 +301,11 @@ fn new_spell_toasts(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             close,
             z + 5,
             tokens::SLOT,
-            if close_hover { tokens::CLOSE } else { tokens::BORDER },
+            if close_hover {
+                tokens::CLOSE
+            } else {
+                tokens::BORDER
+            },
             tokens::UF_BORDER,
         );
         frame.label_outlined(
@@ -294,7 +313,11 @@ fn new_spell_toasts(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             z + 6,
             "×",
             14.0,
-            if close_hover { tokens::CLOSE } else { tokens::TEXT_DIM },
+            if close_hover {
+                tokens::CLOSE
+            } else {
+                tokens::TEXT_DIM
+            },
             Align::Center,
         );
         frame.hits.push(crate::quad::Hit {
@@ -1141,13 +1164,14 @@ pub fn message_log_outer() -> (f32, f32) {
     (320.0, 92.0)
 }
 
-/// Bottom action cluster: left 4×3 + main + 主上 + right 4×3.
+/// Bottom action cluster: left 6×3 + main + 主上 + right 6×3.
 /// Returns the top y of **主上** (XP / Enter chat seat above it — not the taller side bars).
 fn action_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
     let (_face, border_w, slot, gap) = action_metrics();
     let main_w = 12.0 * slot + 11.0 * gap;
-    // Side bars: 4 columns × 3 rows (flanking MultiBar).
-    let side_w = 4.0 * slot + 3.0 * gap;
+    // Side bars: 6 columns × 3 rows (flanking MultiBar).
+    // 6 格 + 5 个内部间隙（与 paint_action_grid 的 cols=6 一致）。
+    let side_w = 6.0 * slot + 5.0 * gap;
     let side_h = 3.0 * slot + 2.0 * gap;
     let cluster_gap = 6.0;
     let pad = CORNER_PAD;
@@ -1160,9 +1184,9 @@ fn action_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
     let ay_up = ay_main - slot - bar_gap;
     let ay_side = snap.screen_h - side_h - pad;
 
-    // Left MultiBarLeft → UI 24..36 as 4×3.
+    // Left MultiBarLeft → UI 24..42 as 6×3.
     paint_action_grid(
-        frame, state, snap, left_x, ay_side, 4, 3, 24, border_w, slot, gap, false,
+        frame, state, snap, left_x, ay_side, 6, 3, 24, border_w, slot, gap, false,
     );
     // 主上 MultiBarBottomLeft → UI 12..24.
     for i in 0..12u32 {
@@ -1174,9 +1198,9 @@ fn action_bar(frame: &mut Frame, state: &UiState, snap: &Snapshot) -> f32 {
         let r = Rect::new(main_x + i as f32 * (slot + gap), ay_main, slot, slot);
         paint_action_slot(frame, state, snap, r, i, border_w, true);
     }
-    // Right MultiBarRight → UI 36..48 as 4×3.
+    // Right MultiBarRight → UI 42..60 as 6×3.
     paint_action_grid(
-        frame, state, snap, right_x, ay_side, 4, 3, 36, border_w, slot, gap, false,
+        frame, state, snap, right_x, ay_side, 6, 3, 42, border_w, slot, gap, false,
     );
 
     ay_up

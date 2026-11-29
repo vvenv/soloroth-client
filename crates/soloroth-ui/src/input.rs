@@ -4,8 +4,8 @@ use crate::product::{self, hit as phit};
 use crate::quad::{Frame, HitId, Rect};
 use crate::snapshot::{CraftRow, Snapshot};
 use crate::state::{
-    action_ui_to_wire, id, ContentDrag, DragPayload, MapMenu, PanelDrag, PendingDestroy, UnitMenu,
-    UnitMenuKind, UiState,
+    action_ui_to_wire, id, ContentDrag, DragPayload, MapMenu, PanelDrag, PendingDestroy, UiState,
+    UnitMenu, UnitMenuKind,
 };
 
 // HitId patterns below match the const ids in `state::id`.
@@ -24,7 +24,9 @@ pub enum Action {
     ToggleMap,
     ToggleEsc,
     /// Submit slash / say from the Enter chat box.
-    ChatSay { text: String },
+    ChatSay {
+        text: String,
+    },
     OpenOptions,
     OpenKeybind,
     Logout,
@@ -50,9 +52,14 @@ pub enum Action {
         from_index: u32,
     },
     /// Unequip a bag face into the backpack (first free).
-    BagFaceUnequip { face_wire: u8 },
+    BagFaceUnequip {
+        face_wire: u8,
+    },
     /// Swap two bag faces (equipped ↔ equipped, or bank ↔ bank).
-    BagFaceSwap { from_wire: u8, to_wire: u8 },
+    BagFaceSwap {
+        from_wire: u8,
+        to_wire: u8,
+    },
     /// Unequip a bag face into a specific bag-grid slot.
     BagFaceToSlot {
         face_wire: u8,
@@ -62,9 +69,15 @@ pub enum Action {
     /// Purchase the next bank bag slot.
     BuyBankSlot,
     /// Craft / tradeskill recipe index into snap.craft; `count` from the qty stepper.
-    Craft { index: u32, count: u32 },
+    Craft {
+        index: u32,
+        count: u32,
+    },
     /// 「全部」: same as [`Self::Craft`] with `count` = materials available (clamped ≥ 1).
-    CraftAll { index: u32, count: u32 },
+    CraftAll {
+        index: u32,
+        count: u32,
+    },
     /// Client-side bag sort request.
     BagSort,
     BankSort,
@@ -75,15 +88,30 @@ pub enum Action {
         wire_slot: Option<u8>,
     },
     /// Place a bag item template on a 0-based wire action slot.
-    PlaceItemOnBar { entry: u32, wire_slot: u8 },
+    PlaceItemOnBar {
+        entry: u32,
+        wire_slot: u8,
+    },
     /// Swap/move two action buttons (0-based wire slots).
-    ActionSwap { from_wire: u8, to_wire: u8 },
+    ActionSwap {
+        from_wire: u8,
+        to_wire: u8,
+    },
     /// Clear a 0-based wire action slot (dragged off the bar).
-    ActionClear { wire: u8 },
-    KeybindSet { command: String, key: String },
-    KeybindClear { command: String },
+    ActionClear {
+        wire: u8,
+    },
+    KeybindSet {
+        command: String,
+        key: String,
+    },
+    KeybindClear {
+        command: String,
+    },
     CancelAura(u32),
-    SelectUnit { token: String },
+    SelectUnit {
+        token: String,
+    },
     BagSwap {
         from_page: usize,
         from_index: u32,
@@ -131,9 +159,14 @@ pub enum Action {
     /// Product panel button: `.say` / cast / additem (host resolves by range).
     FeatCmd(u32),
     /// Items search: `.additem entry count` (count already resolved for shift).
-    AddItem { entry: u32, count: u32 },
+    AddItem {
+        entry: u32,
+        count: u32,
+    },
     /// Toggle favourite for an item entry.
-    ItemToggleFav { entry: u32 },
+    ItemToggleFav {
+        entry: u32,
+    },
     ListPrev,
     ListNext,
     CompanionTabPet,
@@ -141,19 +174,32 @@ pub enum Action {
     /// Farm top-bar stop → `.solo stop`.
     FarmStop,
     /// `.tele <name>`.
-    Teleport { name: String },
-    TeleportGo { map: u32, x: i32, y: i32, z: i32 },
+    Teleport {
+        name: String,
+    },
+    TeleportGo {
+        map: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+    },
     /// Restore position saved before the last tele / map jump.
     TeleportBack,
     DungeonResetAll,
     /// Toggle minimap boss-progress list (UI-only).
     DungeonProgressToggle,
     /// Toggle Find Herbs / Find Minerals (cast when off, cancel aura when on).
-    ToggleTrack { spell_id: u32, active: bool },
+    ToggleTrack {
+        spell_id: u32,
+        active: bool,
+    },
     /// World map zone row index into snap.map_zones (zoom into zone).
     MapZone(usize),
     /// Click on map canvas: UV milli (0..1000) → host `.go xy`.
-    MapClick { u_milli: u16, v_milli: u16 },
+    MapClick {
+        u_milli: u16,
+        v_milli: u16,
+    },
     /// Zoom world map out to continent overview.
     MapZoomOut,
     BotsDismiss,
@@ -172,7 +218,10 @@ pub enum Action {
     /// Push race / sex / class from UiState into the glue create booth.
     GlueSyncCreate,
     /// Nudge create look dial: which 0..4, delta ±1.
-    GlueLookNudge { which: u8, delta: i8 },
+    GlueLookNudge {
+        which: u8,
+        delta: i8,
+    },
     /// Exclusive modal accept / decline / alt (soulstone).
     ModalAccept,
     ModalDecline,
@@ -289,9 +338,7 @@ pub fn paged_panel_wheel(state: &mut UiState, x: f32, y: f32, up: bool) {
 
 /// Pointer over the minimap tile (geometry from last paint; not a click hit).
 pub fn minimap_takes_wheel(state: &UiState, x: f32, y: f32) -> bool {
-    state
-        .minimap_rect
-        .is_some_and(|r| r.contains(x, y))
+    state.minimap_rect.is_some_and(|r| r.contains(x, y))
 }
 
 /// One wheel notch over the minimap: `up` zooms in (higher index, tighter radius).
@@ -715,8 +762,13 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         HitId(v) if (id::UNIT_PARTY_BASE.0..id::UNIT_PARTY_BASE.0 + 4).contains(&v) => {
             party_select_action(&snap.party, (v - id::UNIT_PARTY_BASE.0) as usize)
         }
-        HitId(v) if (id::UNIT_PARTY_TARGET_BASE.0..id::UNIT_PARTY_TARGET_BASE.0 + 4).contains(&v) => {
-            party_select_action(&snap.party_targets, (v - id::UNIT_PARTY_TARGET_BASE.0) as usize)
+        HitId(v)
+            if (id::UNIT_PARTY_TARGET_BASE.0..id::UNIT_PARTY_TARGET_BASE.0 + 4).contains(&v) =>
+        {
+            party_select_action(
+                &snap.party_targets,
+                (v - id::UNIT_PARTY_TARGET_BASE.0) as usize,
+            )
         }
         HitId(v) if (id::EQUIP_BASE.0..id::EQUIP_BASE.0 + 19).contains(&v) => {
             Action::Unequip((v - id::EQUIP_BASE.0) as u8)
@@ -963,13 +1015,17 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         HitId(v) if (id::GOSSIP_BASE.0..id::GOSSIP_BASE.0 + 32).contains(&v) => {
             // Match paint's clamp — raw list_offset can overshoot after › on a short menu.
-            let off = state.list_offset.min(page_max_offset(snap.gossip.len(), 16));
+            let off = state
+                .list_offset
+                .min(page_max_offset(snap.gossip.len(), 16));
             Action::Gossip(v - id::GOSSIP_BASE.0 + off as u32)
         }
         HitId(v) if (id::BANK_BASE.0..id::BANK_BASE.0 + id::BANK_SLOT_COUNT).contains(&v) => {
             bank_left_click(state, v - id::BANK_BASE.0, snap)
         }
-        HitId(v) if (id::BAG_FACE_BASE.0..id::BAG_FACE_BASE.0 + id::BAG_FACE_COUNT).contains(&v) => {
+        HitId(v)
+            if (id::BAG_FACE_BASE.0..id::BAG_FACE_BASE.0 + id::BAG_FACE_COUNT).contains(&v) =>
+        {
             bag_face_click(state, (v - id::BAG_FACE_BASE.0) as usize, snap, false)
         }
         HitId(v)
@@ -1137,20 +1193,24 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             }
         }
         // Achievement rows: hover tip only (no click expand).
-        HitId(v) if (phit::ACH_ROW_BASE.0..phit::ACH_ROW_BASE.0 + 16).contains(&v) => {
-            Action::None
-        }
+        HitId(v) if (phit::ACH_ROW_BASE.0..phit::ACH_ROW_BASE.0 + 16).contains(&v) => Action::None,
         HitId(v) if (phit::SPELL_CAST.0..phit::SPELL_CAST.0 + 32).contains(&v) => {
             let vis = (v - phit::SPELL_CAST.0) as usize;
             let idx = spell_abs_index(state, snap, vis);
             Action::FeatCmd(phit::SPELL_CAST.0 + idx as u32)
         }
-        HitId(v) if (phit::BOTS.0..phit::BOTS.0 + crate::product::BOTS_BTNS.len() as u32).contains(&v)
-            || (phit::FARM.0..phit::FARM.0 + crate::product::FARM_BTNS.len() as u32).contains(&v)
-            || (phit::GM.0..phit::GM.0 + crate::product::GM_BTNS.len() as u32).contains(&v)
-            || (phit::TELE.0..phit::TELE.0 + crate::product::TELES.len() as u32).contains(&v)
-            || (phit::ITEM.0..phit::ITEM.0 + crate::product::ITEMS.len() as u32).contains(&v)
-            || (phit::COMP.0..phit::COMP.0 + crate::product::COMPANIONS.len() as u32).contains(&v) =>
+        HitId(v)
+            if (phit::BOTS.0..phit::BOTS.0 + crate::product::BOTS_BTNS.len() as u32)
+                .contains(&v)
+                || (phit::FARM.0..phit::FARM.0 + crate::product::FARM_BTNS.len() as u32)
+                    .contains(&v)
+                || (phit::GM.0..phit::GM.0 + crate::product::GM_BTNS.len() as u32).contains(&v)
+                || (phit::TELE.0..phit::TELE.0 + crate::product::TELES.len() as u32)
+                    .contains(&v)
+                || (phit::ITEM.0..phit::ITEM.0 + crate::product::ITEMS.len() as u32)
+                    .contains(&v)
+                || (phit::COMP.0..phit::COMP.0 + crate::product::COMPANIONS.len() as u32)
+                    .contains(&v) =>
         {
             // Farm dropdown rows: close the picker after choosing a mode.
             if (phit::FARM.0..phit::FARM.0 + crate::product::FARM_BTNS.len() as u32).contains(&v) {
@@ -1226,7 +1286,10 @@ pub fn craft_view_indices(craft: &[CraftRow], have_mats_only: bool) -> Vec<usize
 
 /// Indices into `snap.trainer` for the painted list (`trainer_only_learnable` drops known /
 /// unavailable rows). Same unavailable / known detection as `panels::item_list` row colouring.
-pub fn trainer_view_indices(trainer: &[crate::snapshot::ItemRow], only_learnable: bool) -> Vec<usize> {
+pub fn trainer_view_indices(
+    trainer: &[crate::snapshot::ItemRow],
+    only_learnable: bool,
+) -> Vec<usize> {
     if !only_learnable {
         return (0..trainer.len()).collect();
     }
@@ -1280,7 +1343,12 @@ fn spell_abs_index(state: &UiState, snap: &Snapshot, visible_row: usize) -> usiz
 const CONTENT_DRAG_PX: f32 = 8.0;
 
 /// Shift-click a spellbook visible row → action bar placement; plain click casts.
-pub fn spellbook_click(state: &UiState, visible_row: usize, shift: bool, snap: &Snapshot) -> Action {
+pub fn spellbook_click(
+    state: &UiState,
+    visible_row: usize,
+    shift: bool,
+    snap: &Snapshot,
+) -> Action {
     let idx = spell_abs_index(state, snap, visible_row);
     let Some(sp) = snap.spells.get(idx) else {
         return Action::None;
@@ -1379,7 +1447,12 @@ pub fn bank_right_click(state: &mut UiState, index: u32, snap: &Snapshot) -> Act
 }
 
 /// Right-click an occupied bag / bank-bag face → unequip into the backpack (first free).
-pub fn bag_face_right_click(state: &mut UiState, index: usize, snap: &Snapshot, bank: bool) -> Action {
+pub fn bag_face_right_click(
+    state: &mut UiState,
+    index: usize,
+    snap: &Snapshot,
+    bank: bool,
+) -> Action {
     if state.drag.is_some() {
         return bag_face_click(state, index, snap, bank);
     }
@@ -1541,10 +1614,7 @@ fn content_drag_source(
         return Some((DragPayload::Spell(sp.spell_id), sp.icon.clone()));
     }
     if let Some(c) = companion_at(id, snap) {
-        return Some((
-            DragPayload::Spell(c.spell_id),
-            Some(c.icon.to_string()),
-        ));
+        return Some((DragPayload::Spell(c.spell_id), Some(c.icon.to_string())));
     }
     if (id::BAG_BASE.0..id::BAG_BASE.0 + id::BAG_SLOT_COUNT).contains(&id.0) {
         // Item-target spells (Disenchant …) take the left-click as a bind, not a drag.
@@ -1556,10 +1626,7 @@ fn content_drag_source(
         if slot.empty || slot.entry == 0 {
             return None;
         }
-        return Some((
-            DragPayload::Bag { page: 0, index },
-            slot.icon.clone(),
-        ));
+        return Some((DragPayload::Bag { page: 0, index }, slot.icon.clone()));
     }
     if (id::BANK_BASE.0..id::BANK_BASE.0 + id::BANK_SLOT_COUNT).contains(&id.0) {
         let index = id.0 - id::BANK_BASE.0;
@@ -1639,7 +1706,13 @@ pub fn update_content_drag(state: &mut UiState, x: f32, y: f32) {
 }
 
 /// Finish a left-button content drag: drop on an action slot, keep cursor hold, or click-activate.
-pub fn end_content_drag(state: &mut UiState, frame: &Frame, x: f32, y: f32, snap: &Snapshot) -> Action {
+pub fn end_content_drag(
+    state: &mut UiState,
+    frame: &Frame,
+    x: f32,
+    y: f32,
+    snap: &Snapshot,
+) -> Action {
     state.pointer = Some((x, y));
     let Some(pending) = state.content_drag.take() else {
         return Action::None;
@@ -1652,8 +1725,7 @@ pub fn end_content_drag(state: &mut UiState, frame: &Frame, x: f32, y: f32, snap
                 return drop_on_action(state, pending.payload, ui_i, snap);
             }
             if (id::BAG_FACE_BASE.0..id::BAG_FACE_BASE.0 + id::BAG_FACE_COUNT).contains(&id.0)
-                || (id::BANK_BAG_FACE_BASE.0
-                    ..id::BANK_BAG_FACE_BASE.0 + id::BANK_BAG_FACE_COUNT)
+                || (id::BANK_BAG_FACE_BASE.0..id::BANK_BAG_FACE_BASE.0 + id::BANK_BAG_FACE_COUNT)
                     .contains(&id.0)
             {
                 state.drag = Some(pending.payload);
@@ -1714,11 +1786,7 @@ fn drop_on_action(state: &mut UiState, drag: DragPayload, ui_i: u32, snap: &Snap
             wire_slot: Some(wire),
         },
         DragPayload::Bag { page: _, index } => {
-            let entry = snap
-                .bag
-                .get(index as usize)
-                .map(|s| s.entry)
-                .unwrap_or(0);
+            let entry = snap.bag.get(index as usize).map(|s| s.entry).unwrap_or(0);
             if entry == 0 {
                 Action::None
             } else {
@@ -1777,10 +1845,7 @@ fn bag_face_click(state: &mut UiState, index: usize, snap: &Snapshot, bank: bool
     if let Some(drag) = state.drag.take() {
         state.drag_icon = None;
         return match drag {
-            DragPayload::Bag {
-                page,
-                index: from,
-            } => {
+            DragPayload::Bag { page, index: from } => {
                 let ok = snap.bag.get(from as usize).is_some_and(is_bag_item);
                 if ok {
                     Action::BagFacePlace {
@@ -1839,9 +1904,10 @@ pub fn keybind_list_offset(state: &UiState, snap: &Snapshot) -> usize {
 
 /// Clamped page offset for the item-search list.
 pub fn items_list_offset(state: &UiState) -> usize {
-    state
-        .list_offset
-        .min(page_max_offset(state.item_hits.len(), crate::features::ITEMS_VISIBLE))
+    state.list_offset.min(page_max_offset(
+        state.item_hits.len(),
+        crate::features::ITEMS_VISIBLE,
+    ))
 }
 
 /// Clamped page offset for the teleport-search list.
@@ -1988,10 +2054,7 @@ fn unit_select_action(u: &crate::snapshot::UnitSnap) -> Action {
 }
 
 fn party_select_action(party: &[crate::snapshot::UnitSnap], i: usize) -> Action {
-    party
-        .get(i)
-        .map(unit_select_action)
-        .unwrap_or(Action::None)
+    party.get(i).map(unit_select_action).unwrap_or(Action::None)
 }
 
 /// Left-click a search row → `.additem` ×1.
@@ -2247,7 +2310,11 @@ pub fn right_click_tele_result(state: &mut UiState, row: usize) -> Action {
         return Action::None;
     };
     let name = t.name.clone();
-    if let Some(pos) = state.tele_fav.iter().position(|n| n.eq_ignore_ascii_case(&name)) {
+    if let Some(pos) = state
+        .tele_fav
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(&name))
+    {
         state.tele_fav.remove(pos);
     } else {
         state.tele_fav.push(name);
@@ -2276,9 +2343,10 @@ pub(crate) fn ach_row_id_at(state: &UiState, snap: &Snapshot, vis: usize) -> Opt
         .iter()
         .filter(|a| ach_matches_cat_input(a.category, state.ach_cat))
         .collect();
-    let off = state
-        .list_offset
-        .min(page_max_offset(rows.len(), crate::features::ACH_LIST_VISIBLE));
+    let off = state.list_offset.min(page_max_offset(
+        rows.len(),
+        crate::features::ACH_LIST_VISIBLE,
+    ));
     rows.get(off + vis).map(|a| a.id)
 }
 
@@ -2309,7 +2377,9 @@ fn tele_travel_at(state: &mut UiState, index: usize, shift: bool) -> Action {
             z: t.z.round() as i32,
         }
     } else {
-        Action::Teleport { name: t.name.clone() }
+        Action::Teleport {
+            name: t.name.clone(),
+        }
     }
 }
 
@@ -2532,7 +2602,11 @@ pub fn tele_text_input(state: &mut UiState, ch: &str) -> bool {
             if state.text_all_selected {
                 state.tele_query.clear();
             }
-            append_chars(&mut state.tele_query, c, field_max_chars(TextField::TeleSearch));
+            append_chars(
+                &mut state.tele_query,
+                c,
+                field_max_chars(TextField::TeleSearch),
+            );
         }
         _ => return true,
     }
@@ -2584,7 +2658,11 @@ pub fn glue_name_input(state: &mut UiState, ch: &str) -> bool {
             if state.text_all_selected {
                 state.glue_name.clear();
             }
-            append_chars(&mut state.glue_name, c, field_max_chars(TextField::GlueName));
+            append_chars(
+                &mut state.glue_name,
+                c,
+                field_max_chars(TextField::GlueName),
+            );
         }
         _ => {}
     }
@@ -2845,7 +2923,9 @@ pub fn key_snap(state: &mut UiState, key: &str, snap: &Snapshot) -> Action {
                     Action::None
                 };
             }
-            if state.drag.is_some() || state.content_drag.is_some() || state.pending_destroy.is_some()
+            if state.drag.is_some()
+                || state.content_drag.is_some()
+                || state.pending_destroy.is_some()
             {
                 clear_drag(state);
                 return Action::None;
@@ -3165,7 +3245,7 @@ mod action_drag_tests {
 
     fn snap_with_bar() -> Snapshot {
         let mut snap = Snapshot::default();
-        snap.actions = (0..48)
+        snap.actions = (0..60)
             .map(|i| ActionSlot {
                 icon: if i == 0 {
                     Some("Spell_Fire".into())
@@ -3265,7 +3345,7 @@ mod action_drag_tests {
     fn npc_last_page_offset_is_page_aligned() {
         let mut state = UiState::default();
         state.list_offset = NPC_ITEM_LIST_VISIBLE; // › from a full first page
-        // 15 merchant rows → last page is indices 12..14, not a slide to 3..14.
+                                                   // 15 merchant rows → last page is indices 12..14, not a slide to 3..14.
         assert_eq!(npc_item_list_offset(&state, 15), 12);
         assert_eq!(
             npc_item_list_offset(&state, 15) + 0,
@@ -3349,10 +3429,16 @@ mod action_drag_tests {
         state.craft_open = true;
         state.list_offset = 0;
         state.craft_offset = 0;
-        assert_eq!(click_snap(&mut state, id::CRAFT_NEXT, &snap), Action::ListNext);
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_NEXT, &snap),
+            Action::ListNext
+        );
         assert_eq!(state.craft_offset, 12);
         assert_eq!(state.list_offset, 0, "spellbook list_offset must stay put");
-        assert_eq!(click_snap(&mut state, id::CRAFT_PREV, &snap), Action::ListPrev);
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_PREV, &snap),
+            Action::ListPrev
+        );
         assert_eq!(state.craft_offset, 0);
         assert_eq!(state.list_offset, 0);
     }
@@ -3367,7 +3453,11 @@ mod action_drag_tests {
         state.craft_offset = 0;
         // Seats come from paint; synthesize two overlapping-safe rects for the wheel router.
         state.panel_seats = vec![
-            ("spellbook".into(), Rect::new(100.0, 100.0, 200.0, 300.0), 10),
+            (
+                "spellbook".into(),
+                Rect::new(100.0, 100.0, 200.0, 300.0),
+                10,
+            ),
             ("craft".into(), Rect::new(400.0, 100.0, 200.0, 300.0), 11),
         ];
         assert!(paged_panel_takes_wheel(&state, 150.0, 200.0));
@@ -3377,7 +3467,10 @@ mod action_drag_tests {
 
         paged_panel_wheel(&mut state, 450.0, 200.0, false);
         assert_eq!(state.craft_offset, 12);
-        assert_eq!(state.list_offset, SPELLBOOK_VISIBLE, "spellbook offset stays");
+        assert_eq!(
+            state.list_offset, SPELLBOOK_VISIBLE,
+            "spellbook offset stays"
+        );
 
         paged_panel_wheel(&mut state, 150.0, 200.0, true);
         assert_eq!(state.list_offset, 0);
@@ -3446,7 +3539,10 @@ mod action_drag_tests {
         }];
         let mut state = UiState::default();
         state.keybind_listen = Some(0);
-        assert_eq!(keybind_listen_key(&mut state, "ESCAPE", &snap), Action::None);
+        assert_eq!(
+            keybind_listen_key(&mut state, "ESCAPE", &snap),
+            Action::None
+        );
         assert!(state.keybind_listen.is_none());
     }
 
@@ -3456,7 +3552,10 @@ mod action_drag_tests {
         let mut state = UiState::default();
         state.list_offset = 40;
         state.keybind_listen = Some(3);
-        assert_eq!(click_snap(&mut state, id::ESC_KEYBIND, &snap), Action::OpenKeybind);
+        assert_eq!(
+            click_snap(&mut state, id::ESC_KEYBIND, &snap),
+            Action::OpenKeybind
+        );
         assert!(state.keybind_open);
         assert_eq!(state.list_offset, 0);
         assert!(state.keybind_listen.is_none());
@@ -3521,17 +3620,11 @@ mod action_drag_tests {
         // 「全部」must not land in AURA_BASE (CancelAura); materials cap the count.
         assert_eq!(
             click_snap(&mut state, id::CRAFT_ALL_BASE, &snap),
-            Action::CraftAll {
-                index: 0,
-                count: 3
-            }
+            Action::CraftAll { index: 0, count: 3 }
         );
         assert_eq!(
             click_snap(&mut state, HitId(id::CRAFT_ALL_BASE.0 + 1), &snap),
-            Action::CraftAll {
-                index: 1,
-                count: 9
-            }
+            Action::CraftAll { index: 1, count: 9 }
         );
         assert!(
             !(id::AURA_BASE.0..id::AURA_BASE.0 + 128).contains(&id::CRAFT_ALL_BASE.0),
@@ -3578,18 +3671,21 @@ mod action_drag_tests {
         let mut state = UiState::default();
         state.craft_open = true;
         state.craft_offset = 24;
-        assert_eq!(click_snap(&mut state, id::CRAFT_HAVE_MATS, &snap), Action::None);
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_HAVE_MATS, &snap),
+            Action::None
+        );
         assert!(state.craft_have_mats);
         assert_eq!(state.craft_offset, 0, "toggling filter resets the page");
         // Visible row 0 is snap index 1 (齐备).
         assert_eq!(
             click_snap(&mut state, HitId(id::CRAFT_BASE.0), &snap),
-            Action::Craft {
-                index: 1,
-                count: 1
-            }
+            Action::Craft { index: 1, count: 1 }
         );
-        assert_eq!(click_snap(&mut state, id::CRAFT_HAVE_MATS, &snap), Action::None);
+        assert_eq!(
+            click_snap(&mut state, id::CRAFT_HAVE_MATS, &snap),
+            Action::None
+        );
         assert!(!state.craft_have_mats);
     }
 
