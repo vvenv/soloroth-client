@@ -1010,12 +1010,18 @@ fn message_log(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     }
 }
 
-/// Keep the same absolute lines on screen when new messages arrive while scrolled up.
+/// New messages pin the view to the bottom (scroll into view); only explicit
+/// wheel / arrow scrolling lifts the view up, and `log_scroll` keeps the
+/// absolute window stable on later messages while scrolled up.
 fn sync_log_scroll(state: &mut UiState, len: usize, page: usize) {
     if len > state.log_len_seen {
         let added = len - state.log_len_seen;
         if state.log_scroll > 0 {
             state.log_scroll = state.log_scroll.saturating_add(added);
+            // Reached the newest line? New messages push the window back down.
+            if state.log_scroll >= len.saturating_sub(page.max(1)) {
+                state.log_scroll = 0;
+            }
         }
     }
     state.log_len_seen = len;
