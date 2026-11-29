@@ -1656,6 +1656,60 @@ mod tests {
     }
 
     #[test]
+    fn cast_bar_sits_above_deep_panel_stack() {
+        let mut state = UiState::default();
+        let mut snap = Snapshot::default();
+        snap.screen_w = 1280.0;
+        snap.screen_h = 800.0;
+        state.bags_open = true;
+        state.character_open = true;
+        state.spellbook_open = true;
+        state.map_open = true;
+        state.talents_open = true;
+        state.options_open = true;
+        state.keybind_open = true;
+        state.skills_open = true;
+        snap.cast_name = Some("火球术".into());
+        snap.cast_frac = 0.4;
+        snap.cast_elapsed = 1.2;
+        snap.cast_total = 3.0;
+        snap.cast_icon = Some("Spell_Fire_FlameBolt".into());
+
+        let frame = paint(Mode::World, &mut state, &snap);
+        let max_panel_z = state
+            .panel_seats
+            .iter()
+            .map(|(_, _, z)| *z)
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_panel_z + 50 > crate::state::PANEL_Z_BASE + 5 * crate::state::PANEL_Z_STEP,
+            "fixture must open a deep stack (max panel base {max_panel_z})"
+        );
+        let cast_z = frame
+            .quads
+            .iter()
+            .filter(|q| {
+                (crate::state::Z_CAST..crate::state::Z_POPUP).contains(&q.z)
+            })
+            .map(|q| q.z)
+            .min()
+            .expect("cast bar quads");
+        assert!(
+            cast_z >= crate::state::Z_CAST,
+            "cast z {cast_z} under cast band"
+        );
+        assert!(
+            cast_z > max_panel_z + 50,
+            "cast z {cast_z} must clear panel chrome above base {max_panel_z}"
+        );
+        assert!(
+            cast_z < crate::state::Z_POPUP,
+            "cast stays below popup / tip band"
+        );
+    }
+
+    #[test]
     fn panel_stack_raises_on_open_and_click() {
         use crate::input::raise_panel_at;
 

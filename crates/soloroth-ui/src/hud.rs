@@ -1415,16 +1415,18 @@ fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
         } else {
             tokens::CAST
         };
+        // Above every stacked panel so craft / bags never hide cast progress; below popup tip.
+        let z = crate::state::Z_CAST;
         // Fill width = cast_frac of the track (thumb / leading edge tracks real progress).
-        frame.bar(bar_r, Z_BARS + 15, snap.cast_frac, tint);
+        frame.bar(bar_r, z, snap.cast_frac, tint);
         if let Some(icon) = &snap.cast_icon {
             // Icon well shares the bar's outer edge (top = cy, height = icon_sz) — its
             // border_box border is *inside*, so its outer edge already matches.
             let ir = Rect::new(bar_r.x - icon_sz - 2.0 - bw, cy, icon_sz, icon_sz);
-            frame.border_box(ir, Z_BARS + 16, tokens::SLOT, tokens::BORDER);
+            frame.border_box(ir, z + 1, tokens::SLOT, tokens::BORDER);
             frame.quads.push(crate::quad::Quad {
                 rect: ir.inset(1.0),
-                z: Z_BARS + 17,
+                z: z + 2,
                 color: [1.0, 1.0, 1.0, 1.0],
                 texture: Some(tokens::icon(icon)),
                 uv: Some(tokens::ICON_CROP),
@@ -1436,7 +1438,7 @@ fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
         let font = 12.0;
         frame.label_outlined(
             Rect::new(bar_r.x + pad, bar_r.y, bar_r.w * 0.55 - pad, bar_r.h),
-            Z_BARS + 18,
+            z + 3,
             name.clone(),
             font,
             tokens::TEXT,
@@ -1450,7 +1452,7 @@ fn xp_cast(frame: &mut Frame, snap: &Snapshot, cluster_top: f32) {
                     bar_r.w * 0.55 - pad,
                     bar_r.h,
                 ),
-                Z_BARS + 18,
+                z + 3,
                 format!("{:.1} / {:.1}", snap.cast_elapsed, snap.cast_total),
                 font,
                 tokens::TEXT,

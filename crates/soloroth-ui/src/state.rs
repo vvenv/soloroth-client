@@ -324,6 +324,8 @@ pub struct UiState {
 pub const PANEL_Z_BASE: u32 = 150;
 pub const PANEL_Z_STEP: u32 = 50;
 
+/// Cast progress — above every stacked panel; below popup / tooltip / drag.
+pub const Z_CAST: u32 = 7900;
 /// Context menus (unit / map) — above every stacked panel and modal.
 pub const Z_POPUP: u32 = 8000;
 /// Hover tips — above popups; drag ghost sits higher still.
