@@ -225,7 +225,7 @@ fn ach_toast(frame: &mut Frame, snap: &Snapshot) {
 }
 
 /// Top-center stack of newly learned class spells (auto-trained on level-up).
-/// Each row: draggable icon (onto the action bar) + name + a red × to dismiss.
+/// Each row: draggable icon (onto the action bar) + name + panel-chrome × to dismiss.
 fn new_spell_toasts(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     if snap.new_spells.is_empty() {
         return;
@@ -256,12 +256,23 @@ fn new_spell_toasts(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             tokens::UF_BORDER,
         );
 
-        // Icon (drag source).
+        // Icon (drag source) — same well as list rows / panel chrome, gold only on hover.
         let icon_r = Rect::new(content.x + 8.0, content.y + 8.0, 32.0, 32.0);
-        frame.border_box(icon_r, z + 2, tokens::SLOT, tokens::HOVER);
+        let icon_id = HitId(id::NEW_SPELL_ICON_BASE.0 + i as u32);
+        let icon_hover = state.hover == Some(icon_id);
+        frame.border_box(
+            icon_r,
+            z + 2,
+            tokens::SLOT,
+            if icon_hover {
+                tokens::HOVER
+            } else {
+                tokens::BORDER
+            },
+        );
         if let Some(icon) = &sp.icon {
             frame.quads.push(crate::quad::Quad {
-                rect: icon_r.inset(2.0),
+                rect: icon_r.inset(1.0),
                 z: z + 3,
                 color: [1.0, 1.0, 1.0, 1.0],
                 texture: Some(tokens::icon(icon)),
@@ -271,7 +282,7 @@ fn new_spell_toasts(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             });
         }
         frame.hits.push(crate::quad::Hit {
-            id: HitId(id::NEW_SPELL_ICON_BASE.0 + i as u32),
+            id: icon_id,
             rect: icon_r,
             z: z + 4,
         });
@@ -293,38 +304,16 @@ fn new_spell_toasts(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
             Align::Left,
         );
 
-        // Red × dismiss.
+        // Same geometric red × as stacked panel title chrome.
         let close = Rect::new(content.right() - 26.0, content.y + 6.0, 20.0, 20.0);
         let close_id = HitId(id::NEW_SPELL_X_BASE.0 + i as u32);
-        let close_hover = state.hover == Some(close_id);
-        frame.backdrop(
+        crate::chrome::paint_close_button(
+            frame,
+            close_id,
             close,
             z + 5,
-            tokens::SLOT,
-            if close_hover {
-                tokens::CLOSE
-            } else {
-                tokens::BORDER
-            },
-            tokens::UF_BORDER,
+            state.hover == Some(close_id),
         );
-        frame.label_outlined(
-            close,
-            z + 6,
-            "×",
-            14.0,
-            if close_hover {
-                tokens::CLOSE
-            } else {
-                tokens::TEXT_DIM
-            },
-            Align::Center,
-        );
-        frame.hits.push(crate::quad::Hit {
-            id: close_id,
-            rect: close,
-            z: z + 7,
-        });
     }
 }
 

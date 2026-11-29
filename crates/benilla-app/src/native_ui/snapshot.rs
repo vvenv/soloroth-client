@@ -170,7 +170,7 @@ pub(super) fn build(
             .map(|t| soloroth_ui::snapshot::NewSpellSnap {
                 spell_id: t.spell_id,
                 name: t.name.clone(),
-                icon: t.icon.clone(),
+                icon: new_spell_toast_icon(t, src),
             })
             .collect(),
         dungeon: dungeon_snap(src),
@@ -3019,6 +3019,43 @@ fn cast_progress_icon(
         }
     }
     d.icon.clone()
+}
+
+/// Toast face for a newly learned spell.
+///
+/// Same product-over-spell rule as the cast bar: alchemy / craft recipes often ship
+/// `Interface\Icons\Temp` on the spell row (classic placeholder — a photo face in
+/// our MPQ), while the created item has the real potion / gear art.
+fn new_spell_toast_icon(t: &super::NewSpellToast, src: &SnapSources<'_, '_>) -> Option<String> {
+    let ask = match src.commands.as_deref() {
+        Some(c) => Ask::New(c),
+        None => Ask::Read,
+    };
+    if let Some(d) = src
+        .spells
+        .as_ref()
+        .and_then(|s| s.catalog.get(t.spell_id))
+    {
+        if let Some(icon) =
+            cast_progress_icon(d, src.items.as_deref(), src.icons.as_deref(), ask)
+        {
+            if !is_temp_icon(&icon) {
+                return Some(icon);
+            }
+        }
+    }
+    match t.icon.as_deref() {
+        Some(p) if is_temp_icon(p) => Some(MISSING_ITEM_ICON.to_string()),
+        Some(p) => Some(p.to_string()),
+        None => None,
+    }
+}
+
+/// Classic `SpellIcon` id 1 → `Interface\Icons\Temp` (placeholder, not real art).
+fn is_temp_icon(path: &str) -> bool {
+    path.rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|leaf| leaf.eq_ignore_ascii_case("Temp"))
 }
 
 fn display_auras(auras: Vec<AuraSnap>) -> Vec<AuraSnap> {

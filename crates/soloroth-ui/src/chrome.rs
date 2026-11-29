@@ -234,12 +234,18 @@ pub fn paint_chrome(
     state.drag_bars.push((key.to_string(), drag, z + 2));
     let close = title_btn_rect(r, 0.0, CLOSE_SIZE);
     let close_hover = state.hovering(id::PANEL_CLOSE, close);
-    let well = close.inset(tokens::UF_BORDER);
+    paint_close_button(frame, id::PANEL_CLOSE, close, z + 3, close_hover);
+}
+
+/// SLOT well + geometric red × (same mark as panel title chrome). Used by stacked
+/// panels and the new-spell toast so dismiss controls stay one shape.
+pub fn paint_close_button(frame: &mut Frame, id: HitId, rect: Rect, z: u32, hover: bool) {
+    let well = rect.inset(tokens::UF_BORDER);
     frame.backdrop(
         well,
-        z + 3,
+        z,
         tokens::SLOT,
-        if close_hover {
+        if hover {
             tokens::CLOSE
         } else {
             tokens::BORDER
@@ -247,11 +253,11 @@ pub fn paint_chrome(
         tokens::UF_BORDER,
     );
     // Glyph × seats by advance/ascent — ink looks off in a square. Draw the mark.
-    paint_close_mark(frame, well, z + 4);
+    paint_close_mark(frame, well, z + 1);
     frame.hits.push(Hit {
-        id: id::PANEL_CLOSE,
-        rect: close,
-        z: z + 5,
+        id,
+        rect,
+        z: z + 2,
     });
 }
 
