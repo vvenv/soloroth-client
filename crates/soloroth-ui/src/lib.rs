@@ -229,8 +229,10 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         });
     }
     if (id::TRAINER_BASE.0..id::TRAINER_BASE.0 + 64).contains(&id.0) {
-        let i = (id.0 - id::TRAINER_BASE.0) as usize;
-        let idx = i + crate::input::npc_item_list_offset(state, snap.trainer.len());
+        let visual = (id.0 - id::TRAINER_BASE.0) as usize;
+        let view = crate::input::trainer_view_indices(&snap.trainer, state.trainer_only_learnable);
+        let off = crate::input::trainer_list_offset(state, snap);
+        let idx = view.get(off + visual).copied().unwrap_or(visual + off);
         return snap.trainer.get(idx).and_then(item_row_tip);
     }
     if (phit::SPELL_CAST.0..phit::SPELL_CAST.0 + 32).contains(&id.0) {

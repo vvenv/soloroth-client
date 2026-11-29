@@ -270,28 +270,54 @@ enum DotName {
 
 /// Black outline under player and party arrows.
 const ARROW_OUTLINE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
-/// Blue fill shared by the player arrow and party rim arrows (matches ObjectIcons cell 4).
-/// Soloroth keeps the player marker in the same palette as party blips; only the shape differs.
+/// Blue fill shared by the party dots and party rim arrows (matches ObjectIcons cell 4).
+/// Soloroth keeps the party marker in the same palette as party blips.
 const PARTY_ARROW_FILL: [f32; 4] = [0.25, 0.55, 1.0, 1.0];
+/// Stock 1.12 player arrow is silver/white (`MinimapArrow.blp`), not blue — blue is the party
+/// color. The FrameXML manual calls it a "silver arrow". Matching it keeps the player pip
+/// readable against the party's blue dots.
+const PLAYER_ARROW_FILL: [f32; 4] = [0.92, 0.92, 0.92, 1.0];
 /// Player-arrow length against the 140.8-px basis. Tip-to-base matches the party
 /// dot diameter; a slender chevron keeps painted area near the blue blip.
 const PLAYER_ARROW_PX: f32 = PARTY_DOT_PX;
 /// Out-of-range party rim arrow: same span as the player arrow.
 const PARTY_RIM_ARROW_PX: f32 = PARTY_DOT_PX;
 
-/// Native-UI stand-in for the Minimap's player-arrow `Model` child: a filled chevron at the
-/// map centre, tip toward `facing` (WoW radians from north toward west, same as
-/// `CMinimap::SetPlayerFacing`). Same blue as party dots/rim arrows. Screen math: north is
-/// up (−Y), west is left (−X).
-pub(in crate::minimap) fn emit_player_arrow(ctx: &BlipCtx, facing: f32, quads: &mut UiQuads) {
+/// Native-UI stand-in for the Minimap's player-arrow `Model` child: when the stock
+/// `Interface\Minimap\MinimapArrow.blp` loaded, draw it as a textured quad rotated to `facing`
+/// (UVs riding the corners via `UiQuad.rotation`); otherwise fall back to the silver chevron.
+/// Screen math: north is up (−Y), west is left (−X).
+pub(in crate::minimap) fn emit_player_arrow(
+    ctx: &BlipCtx,
+    facing: f32,
+    tex: Option<&Handle<Image>>,
+    quads: &mut UiQuads,
+) {
     let size = ctx.side * (PLAYER_ARROW_PX / BLIP_BASIS_PX);
+    if let Some(tex) = tex {
+        // Screen-space rotation: WoW facing 0 = north (up), +π/2 = west (left). The BLP art's
+        // "up" is its top edge (points north). Rotating the rect clockwise by `rotation` about
+        // its centre (the engine's convention) turns north to east, so we negate facing.
+        // UiQuad.rotation: radians clockwise on screen about the rect centre.
+        let rect = Rect::from_center_size(ctx.center, Vec2::splat(size * 1.6));
+        quads.overlays.push(UiQuad {
+            rect,
+            z_key: ctx.z,
+            texture: Some(tex.clone()),
+            uv: UvRect::FULL,
+            color: [1.0, 1.0, 1.0, ctx.alpha],
+            rotation: -facing,
+            ..default()
+        });
+        return;
+    }
     push_facing_arrow(
         quads,
         ctx.center,
         facing,
         size,
         with_alpha(ARROW_OUTLINE, ctx.alpha),
-        with_alpha(PARTY_ARROW_FILL, ctx.alpha),
+        with_alpha(PLAYER_ARROW_FILL, ctx.alpha),
         ctx.z,
     );
 }
@@ -460,7 +486,8 @@ mod tests {
         };
         let tip = |facing: f32| {
             let mut quads = UiQuads::default();
-            emit_player_arrow(&ctx, facing, &mut quads);
+            // `None` texture forces the silver-chevron fallback, whose corners this test pins.
+            emit_player_arrow(&ctx, facing, None, &mut quads);
             // Outline then fill; fill's first corner is the tip.
             quads.overlays.last().unwrap().corners.unwrap()[0]
         };

@@ -58,6 +58,7 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     unit_frames(frame, state, snap);
     farm_bar(frame, state, snap);
     ach_toast(frame, snap);
+    new_spell_toasts(frame, state, snap);
     message_log(frame, state, snap);
     let bar_top = action_bar(frame, state, snap);
     paint_chat_box(frame, state, snap, bar_top);
@@ -221,6 +222,87 @@ fn ach_toast(frame: &mut Frame, snap: &Snapshot) {
         tokens::HOVER,
         Align::Left,
     );
+}
+
+/// Top-center stack of newly learned class spells (auto-trained on level-up).
+/// Each row: draggable icon (onto the action bar) + name + a red × to dismiss.
+fn new_spell_toasts(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+    if snap.new_spells.is_empty() {
+        return;
+    }
+    let w = 360.0_f32.min(snap.screen_w - 40.0);
+    let row_h = 48.0;
+    let gap = 6.0;
+    // Sit just under the achievement toast when it is up, else at the same seat.
+    let base_y = if snap.achievements.toasts.is_empty() { 48.0 } else { 48.0 + row_h + gap };
+    for (i, sp) in snap.new_spells.iter().enumerate() {
+        let content = Rect::new((snap.screen_w - w) * 0.5, base_y + i as f32 * (row_h + gap), w, row_h);
+        let z = 379 + i as u32;
+        frame.backdrop_shadow(content, z, tokens::UF_BORDER);
+        frame.backdrop(content, z + 1, tokens::PANEL, tokens::HOVER, tokens::UF_BORDER);
+
+        // Icon (drag source).
+        let icon_r = Rect::new(content.x + 8.0, content.y + 8.0, 32.0, 32.0);
+        frame.border_box(icon_r, z + 2, tokens::SLOT, tokens::HOVER);
+        if let Some(icon) = &sp.icon {
+            frame.quads.push(crate::quad::Quad {
+                rect: icon_r.inset(2.0),
+                z: z + 3,
+                color: [1.0, 1.0, 1.0, 1.0],
+                texture: Some(tokens::icon(icon)),
+                uv: Some(tokens::ICON_CROP),
+                text: None,
+                corners: None,
+            });
+        }
+        frame.hits.push(crate::quad::Hit {
+            id: HitId(id::NEW_SPELL_ICON_BASE.0 + i as u32),
+            rect: icon_r,
+            z: z + 4,
+        });
+
+        frame.label_outlined(
+            Rect::new(content.x + 48.0, content.y + 4.0, content.w - 56.0, 16.0),
+            z + 5,
+            "新法术",
+            11.0,
+            tokens::TEXT_DIM,
+            Align::Left,
+        );
+        frame.label_outlined(
+            Rect::new(content.x + 48.0, content.y + 20.0, content.w - 56.0, 22.0),
+            z + 5,
+            sp.name.clone(),
+            15.0,
+            tokens::HOVER,
+            Align::Left,
+        );
+
+        // Red × dismiss.
+        let close = Rect::new(content.right() - 26.0, content.y + 6.0, 20.0, 20.0);
+        let close_id = HitId(id::NEW_SPELL_X_BASE.0 + i as u32);
+        let close_hover = state.hover == Some(close_id);
+        frame.backdrop(
+            close,
+            z + 5,
+            tokens::SLOT,
+            if close_hover { tokens::CLOSE } else { tokens::BORDER },
+            tokens::UF_BORDER,
+        );
+        frame.label_outlined(
+            close,
+            z + 6,
+            "×",
+            14.0,
+            if close_hover { tokens::CLOSE } else { tokens::TEXT_DIM },
+            Align::Center,
+        );
+        frame.hits.push(crate::quad::Hit {
+            id: close_id,
+            rect: close,
+            z: z + 7,
+        });
+    }
 }
 
 /// Left of the minimap: Find Herbs / Find Minerals. Active ones get a yellow inner border.

@@ -15,8 +15,8 @@ use soloroth_ui::snapshot::{
     AchSnap, ActionSlot, AuraSnap, BagPage, BagSlot, CharRow, CharStatsSnap, ConfirmDialogSnap,
     ConfirmKind, CraftDifficulty, CraftRow, DungeonBossSnap, DungeonSnap, EquipSlotSnap, FarmSnap,
     GossipOptionSnap, InspectSnap, ItemRow, KeybindSnap, LogLine, MapContinentSheetSnap,
-    MapCorpseSnap, MapLandmarkSnap, MapOverlaySnap, MapPlaceSnap, MapZoneSnap, OptionsSnap, SkillSnap,
-    Snapshot,
+    MapCorpseSnap, MapLandmarkSnap, MapOverlaySnap, MapPlaceSnap, MapPoiSnap, MapZoneSnap,
+    OptionsSnap, SkillSnap, Snapshot,
     SpellTabSnap, TalentNodeSnap, TalentTabSnap, TrackButtonSnap, UnitSnap,
 };
 use soloroth_ui::Mode;
@@ -58,8 +58,8 @@ use crate::ui_action::ActionStateMemory;
 use crate::ui_aura::PlayerAuraCache;
 
 use super::{
-    loot_fx::NativeLootFx, AchievementUiState, DungeonProgressSnap, NativeAchToast, NativeFarm,
-    NativeLog,
+    loot_fx::NativeLootFx, AchievementUiState, DungeonProgressSnap, NativeAchToast,
+    NativeFarm, NativeLog, NativeNewSpellToast,
 };
 use crate::ui_mirror::MirrorTimers;
 
@@ -101,11 +101,15 @@ pub(super) struct SnapSources<'w, 's> {
     pub ach: Res<'w, AchievementUiState>,
     pub dungeon: Res<'w, DungeonProgressSnap>,
     pub ach_toast: Res<'w, NativeAchToast>,
+    pub new_spells: Res<'w, NativeNewSpellToast>,
     pub loot_fx: Res<'w, NativeLootFx>,
     pub mirror_timers: Res<'w, MirrorTimers>,
     pub world_map: Option<Res<'w, WorldMapCatalog>>,
     pub world_map_data: Option<Res<'w, WorldMapUiData>>,
     pub area_poi: Option<Res<'w, crate::area_poi::AreaPoiRes>>,
+    /// Guard-directions flag (`SMSG_GOSSIP_POI`); already drawn on the minimap, this feeds the
+    /// product-UI world map so the red flag shows alongside the DBC landmarks.
+    pub poi_marker: Option<Res<'w, crate::poi_marker::PoiMarker>>,
     pub aura_cache: Option<Res<'w, PlayerAuraCache>>,
     pub aura_durations: Option<Res<'w, crate::ui_aura::AuraDurations>>,
     pub time: Res<'w, Time<Real>>,
@@ -159,6 +163,16 @@ pub(super) fn build(
         options: options_snap(src),
         farm: farm_snap(src),
         achievements: ach_snap(src),
+        new_spells: src
+            .new_spells
+            .spells
+            .iter()
+            .map(|t| soloroth_ui::snapshot::NewSpellSnap {
+                spell_id: t.spell_id,
+                name: t.name.clone(),
+                icon: t.icon.clone(),
+            })
+            .collect(),
         dungeon: dungeon_snap(src),
         loot_fx: src.loot_fx.snaps(),
         wants_item_target: src
@@ -224,6 +238,20 @@ pub(super) fn build(
             name: "尸体".into(),
         })
     });
+    // The guard's directions red flag, if the packet holds one (SMSG_GOSSIP_POI → PoiMarker).
+    // The minimap already draws it via `minimap::blips::emit_landmarks`; this is the product-UI
+    // world-map half. The host-side `expire_marker` clears the resource at 8 min / 10 yd arrival.
+    snap.map_poi = src
+        .poi_marker
+        .as_ref()
+        .and_then(|m| m.poi.clone())
+        .map(|poi| MapPoiSnap {
+            map_id: poi.continent_id,
+            x: poi.pos[0],
+            y: poi.pos[1],
+            name: poi.name.clone(),
+            icon: poi.icon,
+        });
 
     let me_guid = src.self_guid.0;
     let me_store = me_guid.and_then(|g| src.objects.store(g));

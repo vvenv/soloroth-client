@@ -2,7 +2,7 @@
 
 use crate::product::hit as phit;
 use crate::quad::{Align, Frame, HitId, Rect};
-use crate::snapshot::{CraftRow, ItemRow, Snapshot};
+use crate::snapshot::{CraftRow, ItemRow, SkillSnap, Snapshot};
 use crate::state::{id, UiState};
 use crate::tokens;
 
@@ -43,7 +43,7 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         paint_keybinds(frame, state, snap);
     }
     if state.loot_open {
-        item_list(frame, state, snap, "loot", "拾取", &snap.loot, id::LOOT_BASE);
+        item_list(frame, state, snap, "loot", "拾取", &snap.loot, id::LOOT_BASE, None);
     }
     if state.merchant_open {
         item_list(
@@ -54,10 +54,12 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             "商人",
             &snap.merchant,
             id::MERCHANT_BASE,
+            None,
         );
     }
     if state.trainer_open {
-        item_list(
+        let view = crate::input::trainer_view_indices(&snap.trainer, state.trainer_only_learnable);
+        let r = item_list(
             frame,
             state,
             snap,
@@ -65,7 +67,10 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             "训练师",
             &snap.trainer,
             id::TRAINER_BASE,
+            Some(&view),
         );
+        // ☐只显示可学 left of ‹ › (title strip) — only for trainer, not merchant / loot.
+        paint_trainer_only_learnable(frame, state, r);
     }
     if state.gossip_open {
         gossip(frame, state, snap);
@@ -849,6 +854,55 @@ fn paint_craft_have_mats(frame: &mut Frame, state: &UiState, panel: Rect) {
     });
 }
 
+/// Title-bar「只显示可学」checkbox, seated left of the trainer pager.
+/// Same chrome as the craft「材料齐备」filter.
+fn paint_trainer_only_learnable(frame: &mut Frame, state: &UiState, panel: Rect) {
+    const W: f32 = 96.0;
+    const GAP: f32 = 4.0;
+    let pager = crate::chrome::title_btn_rect(panel, 1.0, crate::chrome::pager_width());
+    let rect = Rect::new(pager.x - GAP - W, pager.y, W, pager.h);
+    let hid = id::TRAINER_ONLY_LEARNABLE;
+    let on = state.trainer_only_learnable;
+    let hover = state.hover == Some(hid);
+    let box_r = Rect::new(rect.x + 2.0, rect.y + (rect.h - 14.0) * 0.5, 14.0, 14.0);
+    let rim = if on || hover {
+        tokens::STAT_BUFF
+    } else {
+        tokens::BORDER
+    };
+    frame.border_box(box_r, state.panel_paint_z + 5, tokens::BAR_WELL, rim);
+    if on {
+        // Compact tick for the 14px well (same as craft「材料齐备」).
+        let z = state.panel_paint_z + 7;
+        let color = tokens::STAT_BUFF;
+        let x0 = box_r.x + 2.5;
+        let y0 = box_r.y + box_r.h * 0.52;
+        for i in 0..3 {
+            let t = i as f32;
+            frame.fill(Rect::new(x0 + t * 1.6, y0 + t * 1.2, 2.2, 2.0), z, color);
+        }
+        let x1 = x0 + 4.5;
+        let y1 = y0 + 3.5;
+        for i in 0..4 {
+            let t = i as f32;
+            frame.fill(Rect::new(x1 + t * 1.5, y1 - t * 1.7, 2.2, 2.0), z, color);
+        }
+    }
+    frame.label(
+        Rect::new(box_r.right() + 6.0, rect.y, rect.right() - box_r.right() - 6.0, rect.h),
+        state.panel_paint_z + 5,
+        "只显示可学",
+        12.0,
+        tokens::TEXT,
+        Align::Left,
+    );
+    frame.hits.push(crate::quad::Hit {
+        id: hid,
+        rect,
+        z: state.panel_paint_z + 8,
+    });
+}
+
 fn paint_craft_row(
     frame: &mut Frame,
     state: &UiState,
@@ -1353,27 +1407,30 @@ fn paint_equip_slot(
 }
 
 fn paint_skills(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    // Two columns of skill lines, so the whole table fits one page — no title pager,
+    // no scroll offset. Height tracks content but never dips below the options panel
+    // (「选项」) height: light characters read at the system-preference rhythm; a
+    // maxed-out character (武器技能 + 护甲精通 + 语言) grows to fit all rows instead
+    // of clipping the bottom category.
+    const COLS: usize = 2;
     const ROW_H: f32 = 22.0;
-    const VIS: usize = 16;
-    const NAME_W: f32 = 120.0;
+    const SEC_H: f32 = 18.0;
+    const COL_GAP: f32 = 24.0;
+    const NAME_W: f32 = 104.0;
     const VAL_W: f32 = 56.0;
     const ROW_GAP: f32 = 8.0;
-    let r = panel_shell_size(frame, state, snap, "skills", "技能", crate::chrome::width::L, 460.0);
-    // No tabs — pager lives in the title strip, left of close.
-    crate::chrome::paint_title_pager_ids(
-        frame,
-        state,
-        r,
-        state.panel_paint_z + 3,
-        id::SKILLS_PREV,
-        id::SKILLS_NEXT,
-    );
-    let cx = crate::chrome::content_x(r);
-    let cw = crate::chrome::content_w(r);
-    let list_y0 = crate::chrome::after_title(r);
+    // Options body_h (玩法 + 音量 rows), re-derived here so the floor matches
+    // paint_options without sharing its consts.
+    const OPT_BODY_H: f32 = 18.0 + 3.0 * 36.0 + 2.0 * 6.0 + 14.0 + 18.0 + 3.0 * 36.0 + 2.0 * 6.0 + 16.0;
+    const FLOOR_H: f32 = crate::chrome::TITLE_H + crate::chrome::BAND_GAP + OPT_BODY_H;
+
     if snap.skills.is_empty() {
+        let r = panel_shell_size(frame, state, snap, "skills", "技能", crate::chrome::width::L, FLOOR_H);
+        let cx0 = crate::chrome::content_x(r);
+        let cw = crate::chrome::content_w(r);
+        let list_y0 = r.y + crate::chrome::TITLE_H + crate::chrome::BAND_GAP;
         frame.label(
-            Rect::new(cx, list_y0, cw, 24.0),
+            Rect::new(cx0, list_y0, cw, 24.0),
             state.panel_paint_z + 4,
             "（暂无技能数据）".to_string(),
             13.0,
@@ -1382,63 +1439,121 @@ fn paint_skills(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         );
         return;
     }
-    let off = state
-        .skills_offset
-        .min(crate::input::page_max_offset(snap.skills.len(), VIS));
-    if state.skills_offset != off {
-        state.skills_offset = off;
-    }
-    let mut y = list_y0;
-    let mut last_cat = String::new();
-    let mut shown = 0usize;
-    for sk in snap.skills.iter().skip(off) {
-        if shown >= VIS {
-            break;
+
+    // A column's row count = skill rows it holds + category headers opened in it.
+    // Split the ordered list at a category boundary (never mid-category) and balance
+    // column heights, not item counts — so a dense tail category (语言) does not pile
+    // alone in the short column.
+    let n = snap.skills.len();
+    let total_rows = n + snap
+        .skills
+        .iter()
+        .enumerate()
+        .filter(|(i, sk)| *i == 0 || sk.category != snap.skills[i - 1].category)
+        .count();
+    let target = total_rows.div_ceil(2);
+    let rows_up_to = |cut: usize| -> usize {
+        let mut rows = 0usize;
+        for (i, sk) in snap.skills.iter().enumerate().take(cut) {
+            if i == 0 || sk.category != snap.skills[i - 1].category {
+                rows += 1; // header row
+            }
+            rows += 1; // skill row
         }
-        if sk.category != last_cat {
-            last_cat = sk.category.clone();
-            frame.label(
-                Rect::new(cx, y, cw, 18.0),
-                state.panel_paint_z + 4,
-                last_cat.clone(),
-                12.0,
-                tokens::HOVER,
-                Align::Left,
-            );
-            y += ROW_H;
-            shown += 1;
-            if shown >= VIS {
-                break;
+        rows
+    };
+
+    let mut split = n;
+    let mut left_rows = total_rows;
+    let mut right_rows = 0usize;
+    if n > 1 {
+        let mut best = 1usize;
+        let mut best_diff = usize::MAX;
+        let mut best_left = 0usize;
+        for cut in 1..n {
+            if snap.skills[cut].category == snap.skills[cut - 1].category {
+                continue; // never cut a category in two
+            }
+            let lr = rows_up_to(cut);
+            if lr > target + 1 {
+                break; // left over-full; later cuts are worse
+            }
+            let rr = total_rows - lr;
+            let diff = (lr as i64 - rr as i64).unsigned_abs() as usize;
+            if diff < best_diff {
+                best_diff = diff;
+                best = cut;
+                best_left = lr;
             }
         }
-        let frac = if sk.max > 0 {
-            sk.value as f32 / sk.max as f32
-        } else {
-            0.0
-        };
-        let bar_x = cx + NAME_W + ROW_GAP;
-        let val_x = cx + cw - VAL_W;
-        let bar_w = (val_x - ROW_GAP - bar_x).max(40.0);
-        frame.label(
-            Rect::new(cx, y, NAME_W, 18.0),
-            state.panel_paint_z + 4,
-            sk.name.clone(),
-            11.0,
-            tokens::TEXT,
-            Align::Left,
-        );
-        let br = Rect::new(bar_x, y + 4.0, bar_w, 10.0);
-        frame.bar(br, state.panel_paint_z + 4, frac.clamp(0.0, 1.0), tokens::XP);
-        frame.label(
-            Rect::new(val_x, y, VAL_W, 18.0),
-            state.panel_paint_z + 4,
-            format!("{}/{}", sk.value, sk.max),
-            11.0,
-            tokens::TEXT_DIM,
-            Align::Right,
-        );
-        y += ROW_H;
-        shown += 1;
+        split = best;
+        left_rows = best_left;
+        right_rows = total_rows - left_rows;
+    }
+    let max_col_rows = left_rows.max(right_rows).max(1);
+
+    // Body height = tallest column's rows × pitch + bottom PAD. Shell height is
+    // title + band gap above the body; take the options floor so light panels stay
+    // aligned to 系统偏好.
+    let body_h = max_col_rows as f32 * ROW_H + crate::chrome::PAD;
+    let panel_h = (crate::chrome::TITLE_H + crate::chrome::BAND_GAP + body_h).max(FLOOR_H);
+    let r = panel_shell_size(frame, state, snap, "skills", "技能", crate::chrome::width::L, panel_h);
+    let cx0 = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+    let col_w = (cw - COL_GAP) / COLS as f32;
+    let list_y0 = r.y + crate::chrome::TITLE_H + crate::chrome::BAND_GAP;
+
+    let paint_col = |frame: &mut Frame, x: f32, items: &[&SkillSnap]| {
+        let mut y = list_y0;
+        let mut last_cat = String::new();
+        for sk in items {
+            if sk.category != last_cat {
+                last_cat = sk.category.clone();
+                frame.label(
+                    Rect::new(x, y, col_w, SEC_H),
+                    state.panel_paint_z + 4,
+                    last_cat.clone(),
+                    12.0,
+                    tokens::HOVER,
+                    Align::Left,
+                );
+                y += ROW_H;
+            }
+            let frac = if sk.max > 0 {
+                sk.value as f32 / sk.max as f32
+            } else {
+                0.0
+            };
+            let bar_x = x + NAME_W + ROW_GAP;
+            let val_x = x + col_w - VAL_W;
+            let bar_w = (val_x - ROW_GAP - bar_x).max(32.0);
+            frame.label(
+                Rect::new(x, y, NAME_W, 18.0),
+                state.panel_paint_z + 4,
+                sk.name.clone(),
+                11.0,
+                tokens::TEXT,
+                Align::Left,
+            );
+            let br = Rect::new(bar_x, y + 4.0, bar_w, 10.0);
+            frame.bar(br, state.panel_paint_z + 4, frac.clamp(0.0, 1.0), tokens::XP);
+            frame.label(
+                Rect::new(val_x, y, VAL_W, 18.0),
+                state.panel_paint_z + 4,
+                format!("{}/{}", sk.value, sk.max),
+                11.0,
+                tokens::TEXT_DIM,
+                Align::Right,
+            );
+            y += ROW_H;
+        }
+    };
+
+    let all: Vec<&SkillSnap> = snap.skills.iter().collect();
+    let (left, right) = all.split_at(split);
+    paint_col(frame, cx0, left);
+    if !right.is_empty() {
+        paint_col(frame, cx0 + col_w + COL_GAP, right);
     }
 }
 
@@ -1494,7 +1609,8 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const TAB_ICON_PAD: f32 = 4.0;
     const TAB_TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
     // Title + tabs above the canvas, plus bottom PAD (no tool row).
-    const CHROME_H: f32 = 84.0;
+    // Header→tabs gap equals PAD (12), same as the side / bottom inset.
+    const CHROME_H: f32 = 80.0;
     const CANVAS_PAD: f32 = 24.0;
     let pitch = CELL + GAP;
     let grid_w = COLS as f32 * CELL + (COLS - 1) as f32 * GAP;
@@ -1513,7 +1629,8 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let r = panel_shell_size(frame, state, snap, "talents", &title, panel_w, panel_h);
     let cx = crate::chrome::content_x(r);
     let cw = crate::chrome::content_w(r);
-    let tabs_y = crate::chrome::after_title(r);
+    // Header→tabs gap equals PAD (12), same as the side / bottom inset — not the tight 4px.
+    let tabs_y = r.y + crate::chrome::TITLE_H + crate::chrome::PAD;
 
     if snap.talent_tabs.is_empty() {
         frame.label(
@@ -1789,6 +1906,9 @@ fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 }
             }
             paint_map_hover_fusion(frame, state, snap, canvas);
+            if let Some((u, v)) = poi_map_uv(state, snap) {
+                paint_map_poi(frame, canvas, u, v, state.panel_paint_z);
+            }
             if let Some((u, v)) = corpse_map_uv(state, snap) {
                 paint_map_corpse(frame, canvas, u, v, state.panel_paint_z);
             }
@@ -1971,6 +2091,9 @@ fn paint_map_world_sheet(frame: &mut Frame, state: &UiState, snap: &Snapshot, ca
     }
     paint_map_tiles(frame, canvas, "World", state.panel_paint_z);
     paint_map_hover_fusion(frame, state, snap, canvas);
+    if let Some((u, v)) = poi_world_sheet_uv(snap) {
+        paint_map_poi(frame, canvas, u, v, state.panel_paint_z);
+    }
     if let Some((u, v)) = corpse_world_sheet_uv(snap) {
         paint_map_corpse(frame, canvas, u, v, state.panel_paint_z);
     }
@@ -2035,6 +2158,47 @@ fn paint_map_corpse(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
         });
 }
 
+/// Guard-directions flag (`SMSG_GOSSIP_POI`): POIIcons red-flag cell (6 in 5875-era rows).
+/// Drawn one z above the DBC landmarks (z+7) so the freshly-dropped flag reads over an inn.
+fn paint_map_poi(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
+    const POI: &str = "Interface\\Minimap\\POIIcons";
+    // Cell 6 = col 6, row 0 of the 8×8 atlas (`GossipDef.h:113` ICON_POI_REDFLAG).
+    const UV: [f32; 4] = [6.0 / 8.0, 7.0 / 8.0, 0.0, 1.0 / 8.0];
+    let icon_s = (canvas.w.min(canvas.h) * 0.032).clamp(14.0, 20.0);
+    let cx = canvas.x + u * canvas.w;
+    let cy = canvas.y + v * canvas.h;
+    frame.quads.push(crate::quad::Quad {
+        rect: Rect::new(cx - icon_s * 0.5, cy - icon_s * 0.5, icon_s, icon_s),
+        z: z + 8,
+        color: [1.0, 1.0, 1.0, 1.0],
+        texture: Some(POI.into()),
+        uv: Some(UV),
+        text: None,
+        corners: None,
+        });
+}
+
+/// Zone/continent UV of the live guard-directions flag, only when its map matches the viewed
+/// continent. Mirrors [`corpse_map_uv`]: the flag is world XY on its own `map_id`.
+fn poi_map_uv(state: &UiState, snap: &Snapshot) -> Option<(f32, f32)> {
+    let poi = snap.map_poi.as_ref()?;
+    if state.map_world {
+        return poi_world_sheet_uv(snap);
+    }
+    let viewed = viewed_continent_map_id(state, snap)?;
+    if poi.map_id != viewed {
+        return None;
+    }
+    let (_file, (l, r, t, b)) = map_art(state, snap);
+    wow_xy_to_map_uv(l, r, t, b, poi.x, poi.y)
+}
+
+/// Flag on the Azeroth world sheet, same projection law as the player pip.
+fn poi_world_sheet_uv(snap: &Snapshot) -> Option<(f32, f32)> {
+    let poi = snap.map_poi.as_ref()?;
+    world_sheet_uv(snap, poi.map_id, poi.x, poi.y)
+}
+
 fn paint_map_pip(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
     let cx = canvas.x + u * canvas.w;
     let cy = canvas.y + v * canvas.h;
@@ -2057,50 +2221,42 @@ fn paint_map_pip(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
     );
 }
 
-/// Player-facing chevron at the pip: same blue-arrow idiom as the minimap player arrow
-/// (`minimap/blips/dots.rs::push_facing_arrow`). `facing` is WoW radians — 0 = north,
-/// +π/2 = west — so north points up on screen (−Y) and west left (−X).
+/// Player marker on the world map: the stock `Interface\Minimap\MinimapArrow.blp` teardrop
+/// (silver cone + navy bullseye) rotated to face `facing`. We ship the BLP itself rather than
+/// code-painting a chevron, because the reference client renders this exact art. `facing` is WoW
+/// radians — 0 = north, +π/2 = west — so north points up on screen (−Y) and west left (−X).
 fn paint_map_player_arrow(frame: &mut Frame, canvas: Rect, u: f32, v: f32, facing: f32, z: u32) {
     let cx = canvas.x + u * canvas.w;
     let cy = canvas.y + v * canvas.h;
-    let size = 14.0;
-    // Tip toward facing: north (−screen Y) at 0, west (−screen X) at +π/2.
+    // BLP art: 32×32-ish pointer, tip pointing up (north) by default.
+    let size = 24.0;
+    // Rotation: facing 0 (north) → tip up; +π/2 (west) → tip left.
+    // Screen-space: up = −Y, left = −X.
     let tip_dir = (-(facing.sin()), -(facing.cos()));
     let perp = (-tip_dir.1, tip_dir.0);
-    let tri = |scale: f32| -> [(f32, f32); 4] {
-        let tip = (cx + tip_dir.0 * size * 0.55 * scale, cy + tip_dir.1 * size * 0.55 * scale);
-        let left = (
-            cx - tip_dir.0 * size * 0.45 * scale + perp.0 * size * 0.22 * scale,
-            cy - tip_dir.1 * size * 0.45 * scale + perp.1 * size * 0.22 * scale,
-        );
-        let right = (
-            cx - tip_dir.0 * size * 0.45 * scale - perp.0 * size * 0.22 * scale,
-            cy - tip_dir.1 * size * 0.45 * scale - perp.1 * size * 0.22 * scale,
-        );
-        // Degenerate quad → one triangle (fan shares the tip).
-        [tip, left, right, tip]
+    // Map the BLP's 4 corners (top-left, top-right, bottom-right, bottom-left) into screen space.
+    // The art's tip edge is its top row (sy = -0.5); `tip_dir` is the screen-space unit vector
+    // toward facing, so the art's top edge must land at `center + tip_dir * 0.5`. Negating `sy`
+    // here is what does that — forgetting it flips the arrow to face backward.
+    let local = |sx: f32, sy: f32| -> (f32, f32) {
+        (cx + perp.0 * sx - tip_dir.0 * sy, cy + perp.1 * sx - tip_dir.1 * sy)
     };
-    // Bounds rect (host needs it for the run bounds; corners are the real geometry).
+    // Art corners in TL, TR, BR, BL order; `sy = -0.5` is the tip edge.
+    let corners = [
+        local(-size * 0.5, -size * 0.5),
+        local(size * 0.5, -size * 0.5),
+        local(size * 0.5, size * 0.5),
+        local(-size * 0.5, size * 0.5),
+    ];
     let bounds = Rect::new(cx - size * 0.7, cy - size * 0.7, size * 1.4, size * 1.4);
-    // Black outline under the blue face.
-    frame.quads.push(crate::quad::Quad {
-        rect: bounds,
-        z: z + 9,
-        color: [0.0, 0.0, 0.0, 1.0],
-        texture: None,
-        uv: None,
-        text: None,
-        corners: Some(tri(1.12)),
-    });
     frame.quads.push(crate::quad::Quad {
         rect: bounds,
         z: z + 10,
-        // Same blue as minimap player arrow / ObjectIcons cell 4.
-        color: [0.25, 0.55, 1.0, 1.0],
-        texture: None,
+        color: [1.0, 1.0, 1.0, 1.0],
+        texture: Some("Interface\\Minimap\\MinimapArrow".into()),
         uv: None,
         text: None,
-        corners: Some(tri(1.0)),
+        corners: Some(corners),
     });
 }
 
@@ -2191,6 +2347,12 @@ fn map_hover_fusion(state: &UiState, snap: &Snapshot) -> Option<MapHoverFusion> 
         }
         for p in &z.places {
             consider(&mut best, &p.name, p.u, p.v);
+        }
+        // Guard-directions flag: stock `GetMapLandmarkInfo` also answers its name on hover.
+        if let Some((pu, pv)) = poi_map_uv(state, snap) {
+            if let Some(poi) = snap.map_poi.as_ref() {
+                consider(&mut best, &poi.name, pu, pv);
+            }
         }
         if let Some((cu, cv)) = corpse_map_uv(state, snap) {
             if let Some(c) = snap.map_corpse.as_ref() {
@@ -2507,7 +2669,7 @@ fn paint_options(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let o = &snap.options;
     let cx = crate::chrome::content_x(r);
     let cw = crate::chrome::content_w(r);
-    let mut y = crate::chrome::after_title(r);
+    let mut y = r.y + crate::chrome::TITLE_H + crate::chrome::BAND_GAP;
 
     options_section(frame, state, cx, y, cw, "玩法");
     y += SEC_H + crate::chrome::GAP_TIGHT;
@@ -2968,7 +3130,9 @@ fn item_list(
     title: &str,
     rows: &[ItemRow],
     base: HitId,
-) {
+    // Optional filtered view into `rows` (trainer「只显示可学」). `None` = show all rows.
+    view: Option<&[usize]>,
+) -> Rect {
     const VIS: usize = crate::input::NPC_ITEM_LIST_VISIBLE;
     const COLS: usize = 2;
     // Same pitch / icon as craft + achievements (`chrome::list_row`).
@@ -2977,34 +3141,50 @@ fn item_list(
     const ICON_PAD: f32 = crate::chrome::list_row::ICON_PAD;
     const TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
     const NAME_SIZE: f32 = 12.0;
-    let total = rows.len();
+    let total = view.map(|v| v.len()).unwrap_or(rows.len());
     // Same clamp as hover tip / click — shared list_offset can overshoot from another window.
     let off = crate::input::npc_item_list_offset(state, total);
     if state.list_offset != off {
         state.list_offset = off;
     }
     let rows_n = VIS.div_ceil(COLS);
-    // Title + gap + painted rows (ROW_H-4 each, ROW_H pitch) + PAD bottom — match side inset.
+    // Title + body (ROW_H-4 each, ROW_H pitch) + bottom. Header→body gap equals the
+    // side/bottom PAD — not the tight toolbar gap — so the column reads evenly on all four sides.
     let list_h = (rows_n as f32 - 1.0).max(0.0) * ROW_H + (ROW_H - 4.0);
-    let h = crate::chrome::TITLE_H + crate::chrome::GAP_TIGHT + list_h + crate::chrome::PAD;
+    let h = crate::chrome::TITLE_H + crate::chrome::PAD + list_h + crate::chrome::PAD;
     let r = panel_shell_size(frame, state, snap, key, title, crate::chrome::width::L, h.max(200.0));
     list_pager(frame, state, r);
-    let list_y0 = crate::chrome::after_title(r);
-    if rows.is_empty() {
+    let list_y0 = r.y + crate::chrome::TITLE_H + crate::chrome::PAD;
+    if total == 0 {
+        let msg = if rows.is_empty() {
+            "（空）".to_string()
+        } else {
+            "没有可学的技能。".to_string()
+        };
         frame.label(
             Rect::new(crate::chrome::content_x(r), list_y0, crate::chrome::content_w(r), 24.0),
             state.panel_paint_z + 4,
-            "（空）".to_string(),
+            msg,
             13.0,
             tokens::TEXT_DIM,
             Align::Left,
         );
-        return;
+        return r;
     }
     let col_gap = 4.0;
     let col_w = ((crate::chrome::content_w(r) - col_gap) / COLS as f32).max(40.0);
     let cx0 = crate::chrome::content_x(r);
-    for (i, row) in rows.iter().skip(off).take(VIS).enumerate() {
+    // Resolve a unified index list for the painted page: either the raw rows or the view.
+    let indices: Vec<usize> = view
+        .map(|v| v.to_vec())
+        .unwrap_or_else(|| (0..rows.len()).collect());
+    for (i, row) in indices
+        .iter()
+        .skip(off)
+        .take(VIS)
+        .map(|&idx| &rows[idx])
+        .enumerate()
+    {
         let c = i % COLS;
         let row_i = i / COLS;
         let hr = Rect::new(
@@ -3084,6 +3264,7 @@ fn item_list(
             z: state.panel_paint_z + 6,
         });
     }
+    r
 }
 
 fn keybind_command_zh(command: &str) -> String {

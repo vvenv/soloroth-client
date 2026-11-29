@@ -1215,30 +1215,20 @@ fn paint_achievements(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         PANEL_H,
     );
     let z = state.panel_paint_z;
-    // Title-bar sync (left of close); open also auto-syncs.
-    let sync = phit::ACH_SYNC;
-    let sync_r = crate::chrome::title_btn_rect(r, 1.0, 44.0);
-    crate::chrome::paint_title_btn(
-        frame,
-        sync,
-        sync_r,
-        z + 3,
-        "同步",
-        state.hover == Some(sync),
-    );
 
-    let after = crate::chrome::after_title(r);
+    // Body starts a full band gap under the title strip (same as skills / options /
+    // dungeon-map), so the top inset matches the side / bottom PAD.
+    let after = r.y + crate::chrome::TITLE_H + crate::chrome::BAND_GAP;
     let tool_h = if state.ach_cat == 0 {
         0.0
     } else {
         crate::chrome::TOOL_H
     };
-    let body_y = after
-        + if tool_h > 0.0 {
-            tool_h + crate::chrome::GAP_TIGHT + 2.0
-        } else {
-            0.0
-        };
+    let body_y = if tool_h > 0.0 {
+        after + tool_h + crate::chrome::GAP_TIGHT
+    } else {
+        after
+    };
     let body_h = (r.bottom() - crate::chrome::PAD - body_y).max(40.0);
 
     // Left category rail.

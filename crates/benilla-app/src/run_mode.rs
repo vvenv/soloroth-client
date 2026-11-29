@@ -72,6 +72,16 @@ pub(crate) fn native_ui() -> bool {
     }
 }
 
+/// Soloroth product UI font override: `$SOLOROTH_UI_FONT` names a loose `.ttf/.otf` file (bare
+/// name, resolved the way a font open resolves it — loose `Data\` first, then the patch chain).
+/// When set, every product-UI text run (HUD, panels, chat, glue) shapes in that face instead of
+/// the default Friz; an unset value leaves the reference face alone. A file that does not load
+/// already falls back to Friz in the font engine, so a bad path only warns once.
+pub(crate) fn ui_font_override() -> Option<String> {
+    let v = std::env::var("SOLOROTH_UI_FONT").ok()?;
+    (!v.is_empty()).then_some(v)
+}
+
 /// The PIN an unattended run answers the keypad with, in place of a key press: `$WOW_PIN`, the
 /// digits, or `$WOW_PIN_TOTP`, a base32 secret whose current RFC 6238 code is the PIN, the scheme
 /// vmangos verifies (`AuthSocket.cpp:720`). Both set is an error, never a pick. An empty value is

@@ -171,6 +171,8 @@ pub struct UiState {
     pub craft_offset: usize,
     /// Title-bar「材料齐备」: only recipes with reagents / tools in bags.
     pub craft_have_mats: bool,
+    /// Trainer title-bar「只显示可学」: drop known / unavailable rows (level / skill short).
+    pub trainer_only_learnable: bool,
     /// Per-recipe craft qty keyed by spell_id (‹ n › · 制造); clamped to that row's materials.
     pub craft_counts: HashMap<u32, u32>,
     pub dungeon_open: bool,
@@ -581,6 +583,7 @@ impl Default for UiState {
             craft_open: false,
             craft_offset: 0,
             craft_have_mats: false,
+            trainer_only_learnable: false,
             craft_counts: HashMap::new(),
             dungeon_open: false,
             dungeon_map_tab: false,
@@ -782,6 +785,8 @@ pub mod id {
     pub const CRAFT_NEXT: HitId = HitId(988);
     /// Craft title「材料齐备」filter (left of the pager).
     pub const CRAFT_HAVE_MATS: HitId = HitId(989);
+    /// Trainer title「只显示可学」filter (left of the pager).
+    pub const TRAINER_ONLY_LEARNABLE: HitId = HitId(990);
     /// Per-row craft qty steppers (48 each; past spellbook cast hits).
     pub const CRAFT_QTY_DOWN_BASE: HitId = HitId(3032);
     pub const CRAFT_QTY_UP_BASE: HitId = HitId(3080);
@@ -836,6 +841,10 @@ pub mod id {
     pub const UNIT_MENU_BOTS_FILL2: HitId = HitId(1620);
     pub const UNIT_MENU_BOTS_FILL3: HitId = HitId(1621);
     pub const UNIT_MENU_BOTS_DISMISS: HitId = HitId(1622);
+    /// New-spell toast icon (drag onto the action bar); +i indexes snap.new_spells.
+    pub const NEW_SPELL_ICON_BASE: HitId = HitId(1630);
+    /// New-spell toast close button (X); +i indexes snap.new_spells.
+    pub const NEW_SPELL_X_BASE: HitId = HitId(1640);
     /// Top-center farm dropdown trigger (toggles `farm_open`).
     pub const FARM_DROPDOWN: HitId = HitId(1623);
     /// Talent tree canvas (wheel + hover for ▲ ▼).

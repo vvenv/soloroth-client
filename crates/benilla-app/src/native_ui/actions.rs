@@ -4,7 +4,6 @@ use bevy::prelude::*;
 use benilla_protocol::messages::{ACTION_KIND_ITEM, ACTION_KIND_SPELL};
 use soloroth_ui::input::Action;
 use soloroth_ui::product::{self, hit as phit};
-use soloroth_ui::quad::HitId;
 use soloroth_ui::snapshot::{BagSlot, ConfirmKind, Snapshot};
 
 use crate::cvars::Cvars;
@@ -21,8 +20,8 @@ use crate::ui_trainer::TrainerOpen;
 use super::{
     NativeAuraIds, NativeBagSlots, NativeBagSortReq, NativeBagUse, NativeBagUses, NativeBarPresses,
     NativeCastReq, NativeCastReqs, NativeClearPartyInvite, NativeCraftIds, NativeFarm, NativeLog,
-    NativeFollowReq, NativeInvClicks, NativeMapZones, NativeNpcCloseReq, NativePlayerPos,
-    NativeSelectReq, NativeSpellIds, NativeTalentIds, NativeTeleBack,
+    NativeFollowReq, NativeInvClicks, NativeMapZones, NativeNewSpellToast, NativeNpcCloseReq,
+    NativePlayerPos, NativeSelectReq, NativeSpellIds, NativeTalentIds, NativeTeleBack,
 };
 
 /// Apply one host action; returns whether the app should quit.
@@ -63,6 +62,7 @@ pub(super) fn apply(
     clear_party: &mut NativeClearPartyInvite,
     action_bar: Option<&mut ActionBarSteps>,
     frame_snap: Option<&Snapshot>,
+    new_spells: &mut NativeNewSpellToast,
     mut script: Option<&mut benilla_ui::script::UiScript>,
     items: Option<&crate::items::Items>,
     death_net: Option<&mut crate::death::DeathNet>,
@@ -796,6 +796,9 @@ pub(super) fn apply(
             farm.stop();
             say(commands, log, ".solo stop");
         }
+        Action::DismissNewSpell(spell_id) => {
+            new_spells.spells.retain(|t| t.spell_id != spell_id);
+        }
         Action::Teleport { name } => {
             remember_pos(tele_back, player_pos);
             say(commands, log, &format!(".tele {name}"));
@@ -913,7 +916,6 @@ fn feat(
     cast_reqs: &mut NativeCastReqs,
     frame_snap: Option<&Snapshot>,
 ) {
-    let id = HitId(raw);
     if (phit::BOTS.0..phit::BOTS.0 + product::BOTS_BTNS.len() as u32).contains(&raw) {
         let i = (raw - phit::BOTS.0) as usize;
         if let Some(b) = product::BOTS_BTNS.get(i) {
@@ -999,10 +1001,6 @@ fn feat(
                 c.zh
             ));
         }
-        return;
-    }
-    if id == phit::ACH_SYNC {
-        say(commands, log, ".achievement sync");
         return;
     }
     if (phit::SPELL_CAST.0..phit::SPELL_CAST.0 + 128).contains(&raw) {

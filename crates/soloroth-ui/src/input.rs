@@ -185,6 +185,8 @@ pub enum Action {
     UnitFollow,
     SkillsPrev,
     SkillsNext,
+    /// Dismiss one new-spell toast by spell id (host drops it from the queue).
+    DismissNewSpell(u32),
 }
 
 pub fn hit_at(frame: &Frame, x: f32, y: f32) -> Option<&crate::quad::Hit> {
@@ -320,17 +322,9 @@ pub fn try_native_wheel(state: &mut UiState, hit: Option<u32>, x: f32, y: f32, u
 }
 
 /// Flip one page on `key` (`dir` < 0 → prev, > 0 → next). Uses the panel under the cursor so
-/// craft / skills keep their own offsets when they share the screen with the spellbook.
+/// craft keeps its own offset when it shares the screen with the spellbook.
 fn page_panel(state: &mut UiState, key: &str, dir: i32) {
     match key {
-        "skills" => {
-            const STEP: usize = 8;
-            if dir < 0 {
-                state.skills_offset = state.skills_offset.saturating_sub(STEP);
-            } else {
-                state.skills_offset = state.skills_offset.saturating_add(STEP);
-            }
-        }
         "craft" => {
             const STEP: usize = CRAFT_VISIBLE;
             if dir < 0 {
@@ -580,6 +574,11 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             state.craft_offset = 0;
             Action::None
         }
+        id::TRAINER_ONLY_LEARNABLE => {
+            state.trainer_only_learnable = !state.trainer_only_learnable;
+            state.list_offset = 0;
+            Action::None
+        }
         id::ESC_RESUME => {
             state.esc_open = false;
             Action::None
@@ -696,6 +695,17 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         HitId(v) if (id::SPELL_TAB_BASE.0..id::SPELL_TAB_BASE.0 + 16).contains(&v) => {
             state.spell_tab = (v - id::SPELL_TAB_BASE.0) as usize;
             state.list_offset = 0;
+            Action::None
+        }
+        HitId(v) if (id::NEW_SPELL_X_BASE.0..id::NEW_SPELL_X_BASE.0 + 16).contains(&v) => {
+            let i = (v - id::NEW_SPELL_X_BASE.0) as usize;
+            match snap.new_spells.get(i) {
+                Some(sp) => Action::DismissNewSpell(sp.spell_id),
+                None => Action::None,
+            }
+        }
+        // Toast icon is a drag source; a plain click does nothing (use the X to dismiss).
+        HitId(v) if (id::NEW_SPELL_ICON_BASE.0..id::NEW_SPELL_ICON_BASE.0 + 16).contains(&v) => {
             Action::None
         }
         id::UNIT_PLAYER => unit_select_action(&snap.player),
@@ -944,9 +954,12 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         // buy is right-click only (`MerchantFrame.lua`); pickup cursor arc not wired yet.
         HitId(v) if (id::MERCHANT_BASE.0..id::MERCHANT_BASE.0 + 64).contains(&v) => Action::None,
         HitId(v) if (id::TRAINER_BASE.0..id::TRAINER_BASE.0 + 64).contains(&v) => {
-            Action::Trainer(
-                v - id::TRAINER_BASE.0 + npc_item_list_offset(state, snap.trainer.len()) as u32,
-            )
+            // Painted slot → filtered view index → raw snap.trainer index.
+            let visual = (v - id::TRAINER_BASE.0) as usize;
+            let view = trainer_view_indices(&snap.trainer, state.trainer_only_learnable);
+            let off = trainer_list_offset(state, snap);
+            let raw = view.get(off + visual).copied().unwrap_or(visual + off);
+            Action::Trainer(raw as u32)
         }
         HitId(v) if (id::GOSSIP_BASE.0..id::GOSSIP_BASE.0 + 32).contains(&v) => {
             // Match paint's clamp — raw list_offset can overshoot after › on a short menu.
@@ -1132,7 +1145,13 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             let idx = spell_abs_index(state, snap, vis);
             Action::FeatCmd(phit::SPELL_CAST.0 + idx as u32)
         }
-        HitId(v) if (phit::BOTS.0..phit::ACH_SYNC.0 + 1).contains(&v) => {
+        HitId(v) if (phit::BOTS.0..phit::BOTS.0 + crate::product::BOTS_BTNS.len() as u32).contains(&v)
+            || (phit::FARM.0..phit::FARM.0 + crate::product::FARM_BTNS.len() as u32).contains(&v)
+            || (phit::GM.0..phit::GM.0 + crate::product::GM_BTNS.len() as u32).contains(&v)
+            || (phit::TELE.0..phit::TELE.0 + crate::product::TELES.len() as u32).contains(&v)
+            || (phit::ITEM.0..phit::ITEM.0 + crate::product::ITEMS.len() as u32).contains(&v)
+            || (phit::COMP.0..phit::COMP.0 + crate::product::COMPANIONS.len() as u32).contains(&v) =>
+        {
             // Farm dropdown rows: close the picker after choosing a mode.
             if (phit::FARM.0..phit::FARM.0 + crate::product::FARM_BTNS.len() as u32).contains(&v) {
                 state.farm_open = false;
@@ -1203,6 +1222,32 @@ pub fn craft_view_indices(craft: &[CraftRow], have_mats_only: bool) -> Vec<usize
         .filter(|(_, row)| row.available)
         .map(|(i, _)| i)
         .collect()
+}
+
+/// Indices into `snap.trainer` for the painted list (`trainer_only_learnable` drops known /
+/// unavailable rows). Same unavailable / known detection as `panels::item_list` row colouring.
+pub fn trainer_view_indices(trainer: &[crate::snapshot::ItemRow], only_learnable: bool) -> Vec<usize> {
+    if !only_learnable {
+        return (0..trainer.len()).collect();
+    }
+    trainer
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            let unavailable = row.detail.contains("不可") || row.detail.contains("不够");
+            let known = row.detail.contains("已学");
+            !unavailable && !known
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Clamped page offset for the filtered trainer list (paint / tip / train agree).
+pub fn trainer_list_offset(state: &UiState, snap: &Snapshot) -> usize {
+    let total = trainer_view_indices(&snap.trainer, state.trainer_only_learnable).len();
+    state
+        .list_offset
+        .min(page_max_offset(total, NPC_ITEM_LIST_VISIBLE))
 }
 
 /// Craft / tradeskill rows painted per page (must match [`crate::panels`] craft list).
@@ -1564,6 +1609,12 @@ fn content_drag_source(
             },
             a.icon.clone(),
         ));
+    }
+    // New-spell toast icon → drag the spell onto the action bar.
+    if (id::NEW_SPELL_ICON_BASE.0..id::NEW_SPELL_ICON_BASE.0 + 16).contains(&id.0) {
+        let i = (id.0 - id::NEW_SPELL_ICON_BASE.0) as usize;
+        let sp = snap.new_spells.get(i)?;
+        return Some((DragPayload::Spell(sp.spell_id), sp.icon.clone()));
     }
     None
 }
@@ -3540,6 +3591,62 @@ mod action_drag_tests {
         );
         assert_eq!(click_snap(&mut state, id::CRAFT_HAVE_MATS, &snap), Action::None);
         assert!(!state.craft_have_mats);
+    }
+
+    #[test]
+    fn trainer_only_learnable_filters_and_remaps_index() {
+        use crate::snapshot::ItemRow;
+        let mut snap = Snapshot::default();
+        snap.trainer = vec![
+            ItemRow {
+                name: "已学会".into(),
+                detail: "已学会".into(),
+                ..Default::default()
+            },
+            ItemRow {
+                name: "可学".into(),
+                detail: "等级足够".into(),
+                ..Default::default()
+            },
+            ItemRow {
+                name: "等级不够".into(),
+                detail: "等级不够".into(),
+                ..Default::default()
+            },
+            ItemRow {
+                name: "也可学".into(),
+                detail: "等级足够".into(),
+                ..Default::default()
+            },
+        ];
+        // Unfiltered: all four rows.
+        assert_eq!(trainer_view_indices(&snap.trainer, false), vec![0, 1, 2, 3]);
+        // Filtered: drop known (0) and unavailable (2); keep 1 and 3.
+        assert_eq!(trainer_view_indices(&snap.trainer, true), vec![1, 3]);
+
+        let mut state = UiState::default();
+        state.trainer_open = true;
+        state.list_offset = 24;
+        assert_eq!(
+            click_snap(&mut state, id::TRAINER_ONLY_LEARNABLE, &snap),
+            Action::None
+        );
+        assert!(state.trainer_only_learnable);
+        assert_eq!(state.list_offset, 0, "toggling filter resets the page");
+        // Visible row 0 → raw index 1 (可学); row 1 → raw index 3 (也可学).
+        assert_eq!(
+            click_snap(&mut state, HitId(id::TRAINER_BASE.0), &snap),
+            Action::Trainer(1)
+        );
+        assert_eq!(
+            click_snap(&mut state, HitId(id::TRAINER_BASE.0 + 1), &snap),
+            Action::Trainer(3)
+        );
+        assert_eq!(
+            click_snap(&mut state, id::TRAINER_ONLY_LEARNABLE, &snap),
+            Action::None
+        );
+        assert!(!state.trainer_only_learnable);
     }
 
     #[test]

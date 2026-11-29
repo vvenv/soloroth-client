@@ -322,6 +322,18 @@ pub struct AchSnap {
     pub toasts: Vec<String>,
 }
 
+/// One newly learned class spell flashing at the top of the screen.
+///
+/// Solo: skills train themselves at level-up, so the player needs to know *what*
+/// they just got. The icon doubles as a drag source onto the action bar.
+#[derive(Clone, Debug, Default)]
+pub struct NewSpellSnap {
+    pub spell_id: u32,
+    pub name: String,
+    /// Extensionless `Interface\Icons\…` path.
+    pub icon: Option<String>,
+}
+
 /// One boss in the current dungeon wing.
 #[derive(Clone, Debug, Default)]
 pub struct DungeonBossSnap {
@@ -359,6 +371,23 @@ pub struct MapLandmarkSnap {
     pub u: f32,
     pub v: f32,
     /// Cell index in `Interface\Minimap\POIIcons` (8×8).
+    pub icon: u32,
+}
+
+/// Guard-directions flag (`SMSG_GOSSIP_POI`): the red flag a guard drops on the map after the
+/// player picks a gossip option with an `action_poi_id` (vmangos `GossipDef::SendPointOfInterest`).
+/// Lives until 8 min pass, the player arrives within 10 yd, or the next set of directions
+/// overwrites it (`benilla-app::poi_marker`). Painted as a POIIcons red-flag cell on the world map
+/// and already drawn on the minimap by [`benilla_app::minimap::blips`].
+#[derive(Clone, Debug, Default)]
+pub struct MapPoiSnap {
+    /// Wow map id the flag was dropped on (`PoiMarker.continent_id`).
+    pub map_id: u32,
+    pub x: f32,
+    pub y: f32,
+    /// Hover label from the packet's `locName` (e.g. "The Bank").
+    pub name: String,
+    /// POIIcons cell index; every 5875-era row ships 6 (red flag).
     pub icon: u32,
 }
 
@@ -666,6 +695,8 @@ pub struct Snapshot {
     pub tooltip: Option<String>,
     pub farm: FarmSnap,
     pub achievements: AchSnap,
+    /// Newly learned class spells flashing at the top (dismissable / draggable).
+    pub new_spells: Vec<NewSpellSnap>,
     pub dungeon: DungeonSnap,
     /// Find Herbs (left of minimap).
     pub track_herbs: TrackButtonSnap,
@@ -709,6 +740,8 @@ pub struct Snapshot {
     pub map_explored: Vec<u32>,
     /// Corpse query point while dead/ghost; paint projects onto the viewed map when in range.
     pub map_corpse: Option<MapCorpseSnap>,
+    /// Guard-directions red flag (`SMSG_GOSSIP_POI`); `None` when no live directions are held.
+    pub map_poi: Option<MapPoiSnap>,
     pub minimap_rect: Option<Rect>,
     pub options: OptionsSnap,
     pub keybinds: Vec<KeybindSnap>,

@@ -179,6 +179,23 @@ pub(crate) struct NativeAchToast {
     pub queue: std::collections::VecDeque<String>,
 }
 
+/// One newly learned class spell queued for the top-of-screen toast.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NewSpellToast {
+    pub spell_id: u32,
+    pub name: String,
+    pub icon: Option<String>,
+}
+
+/// Newly learned class spells flashing at the top (auto-trained on level-up).
+/// Kept as a live list: the player may dismiss any of them with ×, or drag the
+/// icon onto the action bar. `dismissed` marks ids dropped via Action so the UI
+/// stops repainting them.
+#[derive(Resource, Default)]
+pub(crate) struct NativeNewSpellToast {
+    pub spells: Vec<NewSpellToast>,
+}
+
 /// Position remembered before a tele / map jump (for「回到上次」).
 #[derive(Resource, Default)]
 pub(crate) struct NativeTeleBack {
@@ -351,6 +368,7 @@ struct ActionSinks<'w> {
     clear_party: ResMut<'w, NativeClearPartyInvite>,
     action_bar: ActionBarSteps<'w>,
     frame_snap: Res<'w, NativeFrameSnap>,
+    new_spells: ResMut<'w, NativeNewSpellToast>,
     script: Option<NonSendMut<'w, UiScript>>,
     items: Option<Res<'w, crate::items::Items>>,
     death_net: Option<ResMut<'w, crate::death::DeathNet>>,
@@ -453,6 +471,7 @@ impl ActionSinks<'_> {
             &mut self.clear_party,
             Some(&mut self.action_bar),
             Some(&self.frame_snap.0),
+            &mut self.new_spells,
             self.script.as_deref_mut(),
             self.items.as_deref(),
             self.death_net.as_deref_mut(),
@@ -520,6 +539,7 @@ impl Plugin for NativeUiPlugin {
             .init_resource::<AchievementUiState>()
             .init_resource::<DungeonProgressSnap>()
             .init_resource::<NativeAchToast>()
+            .init_resource::<NativeNewSpellToast>()
             .init_resource::<NativeLootFx>()
             .init_resource::<NativeTeleBack>()
             .init_resource::<NativePlayerPos>()
@@ -1610,6 +1630,12 @@ fn native_paint(
         }
     };
 
+    // `$SOLOROTH_UI_FONT` swaps the whole product UI off the default Friz face; resolved once per
+    // frame so each text quad does not re-read the env. Unset keeps the reference layout; a path
+    // that misses falls back to Friz in the engine, so a bad env value only warns once.
+    let ui_font = crate::run_mode::ui_font_override();
+    let ui_font_path: Option<&str> = ui_font.as_deref();
+
     let mut out = Vec::with_capacity(frame.quads.len() * 2);
     for q in &frame.quads {
         let rect = Rect::new(q.rect.x, q.rect.y, q.rect.right(), q.rect.bottom());
@@ -1681,7 +1707,7 @@ fn native_paint(
                 },
                 z_of(q.z + 1, true),
                 FontSpec {
-                    path: None,
+                    path: ui_font_path,
                     height: Some(run.size),
                     outline: if run.outline {
                         Outline::Normal

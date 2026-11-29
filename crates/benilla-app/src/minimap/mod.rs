@@ -208,6 +208,10 @@ pub(crate) struct MinimapAssets {
     /// landmark atlas `Interface\Minimap\POIIcons` (`0xbc827c`) and the dot atlas
     /// `Interface\Minimap\ObjectIcons` (`0xbc822c`). No VM owns them, so a new VM inherits them.
     art: [MinimapTex; 3],
+    /// The native-UI stand-in for the Minimap's 9th Model child: `Interface\Minimap\MinimapArrow.blp`
+    /// (the stock silver cone + navy bullseye). Loaded once at setup; `None` → the code chevron
+    /// fallback still draws.
+    player_arrow: Option<Handle<Image>>,
     /// `SpellShapeshiftForm.dbc`, the tracking dots' creature-type override (a cat-form druid is a
     /// Beast).
     forms: Option<HashMap<u32, benilla_formats::ShapeshiftForm>>,
@@ -327,9 +331,20 @@ fn setup_minimap(
                 [255u8, 255, 255, 255].repeat(64),
             ));
             commands.insert_resource(SquareMinimapMask(square));
+            // Native-UI player arrow: the stock `MinimapArrow.blp` (silver cone + navy bullseye),
+            // so the marker reads like the reference's 9th Model child rather than a code chevron.
+            let player_arrow = assets.sprite_texture_opened(
+                "Interface\\Minimap\\MinimapArrow",
+                archives,
+                &mut images,
+            );
+            if player_arrow.is_none() {
+                warn!("minimap: Interface\\Minimap\\MinimapArrow missing — code chevron stands in");
+            }
             commands.insert_resource(MinimapAssets {
                 translate,
                 art,
+                player_arrow,
                 forms,
             });
         }
@@ -763,7 +778,7 @@ fn emit_minimap(
         // Player facing arrow: stock is the Minimap's 9th Model child; native has no FrameXML.
         // Body facing (same as the wire orientation); far-sight camera facing is FrameXML-only.
         if crate::run_mode::native_ui() && player.active {
-            blips::emit_player_arrow(ctx, player.facing(), &mut quads);
+            blips::emit_player_arrow(ctx, player.facing(), assets.player_arrow.as_ref(), &mut quads);
             // Stock corpse rim is Rotating-MinimapCorpseArrow Model child; native draws a chevron.
             blips::emit_corpse_rim(ctx, statics.corpse.as_ref(), &mut quads);
         }

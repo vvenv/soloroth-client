@@ -230,8 +230,15 @@ fn on_action_buttons(
 
 /// The learn, then the registrar's tail at the packet: the form list's edge (`0x4b2904`), the
 /// learn's line, then the book's signals (`0x4b2b5a`-`0x4b2ba1`).
-fn on_spell_learned(In(ev): In<SessionEvent>, mut l: Lifecycle, mut book: BookSignals) {
+fn on_spell_learned(
+    In(ev): In<SessionEvent>,
+    mut l: Lifecycle,
+    mut book: BookSignals,
+    mut new_spells: ResMut<crate::native_ui::NativeNewSpellToast>,
+) {
     if let SessionEvent::SpellLearned { spell_id } = ev {
+        // True only when this id was not already known (login replay of known spells).
+        let fresh = l.actions.spells.contains(&spell_id);
         let line = learned_spell(spell_id, &mut l.actions, l.spells.as_deref());
         l.learned.registered(spell_id, l.spells.as_deref());
         l.register_reactive(spell_id);
@@ -241,8 +248,20 @@ fn on_spell_learned(In(ev): In<SessionEvent>, mut l: Lifecycle, mut book: BookSi
             Learned::Fresh,
             &mut l.actions,
             l.spells.as_deref(),
-            line,
+            line.clone(),
         );
+        // Auto-trained at level-up: surface it as a dismissable / draggable toast.
+        // Only spells that actually enter the book (line present) — not passive /
+        // profession / recipe spam.
+        if !fresh && line.is_some() {
+            if let Some(d) = l.spells.as_ref().and_then(|s| s.catalog.get(spell_id)) {
+                new_spells.spells.push(crate::native_ui::NewSpellToast {
+                    spell_id,
+                    name: d.name.clone(),
+                    icon: d.icon.clone(),
+                });
+            }
+        }
     }
 }
 

@@ -57,7 +57,6 @@ pub mod hit {
     pub const ITEM_FAV_ONLY: HitId = HitId(2556);
     pub const ITEM_CLEAR: HitId = HitId(2557);
     pub const COMP: HitId = HitId(2700);
-    pub const ACH_SYNC: HitId = HitId(2900);
     pub const ACH_CAT_BASE: HitId = HitId(2910);
     /// Visible achievement list cells (up to 16).
     pub const ACH_ROW_BASE: HitId = HitId(2926);
