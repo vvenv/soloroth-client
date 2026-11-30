@@ -3273,6 +3273,8 @@ fn native_keys(
         input::key_snap(&mut state.0, "c", snap)
     } else if keys.just_pressed(KeyCode::KeyK) {
         input::key_snap(&mut state.0, "k", snap)
+    } else if keys.just_pressed(KeyCode::KeyR) {
+        input::key_snap(&mut state.0, "r", snap)
     } else if keys.just_pressed(KeyCode::KeyN) {
         input::key_snap(&mut state.0, "n", snap)
     } else if keys.just_pressed(KeyCode::KeyM) {
@@ -3318,6 +3320,7 @@ fn native_keys(
         || state.0.spellbook_open
         || state.0.character_open
         || state.0.skills_open
+        || state.0.reputation_open
         || state.0.talents_open
         || state.0.map_open
         || state.0.options_open

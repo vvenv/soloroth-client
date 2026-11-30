@@ -20,6 +20,7 @@ pub enum Action {
     ToggleSpellbook,
     ToggleCharacter,
     ToggleSkills,
+    ToggleReputation,
     ToggleTalents,
     ToggleMap,
     ToggleEsc,
@@ -311,6 +312,7 @@ fn is_paged_panel(key: &str) -> bool {
         key,
         "spellbook"
             | "skills"
+            | "reputation"
             | "craft"
             | "keybind"
             | "loot"
@@ -406,9 +408,13 @@ fn page_step_for(key: &str) -> usize {
         "achievements" => crate::features::ACH_LIST_VISIBLE,
         "loot" | "merchant" | "trainer" => NPC_ITEM_LIST_VISIBLE,
         "keybind" => KEYBIND_VISIBLE,
+        "reputation" => REPUTATION_VISIBLE,
         _ => 8,
     }
 }
+
+/// Rows painted in the reputation panel.
+pub const REPUTATION_VISIBLE: usize = 14;
 
 /// Arrow click: scroll one painted page toward older (`up`) or newer.
 fn message_log_page(state: &mut UiState, up: bool) {
@@ -676,6 +682,15 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             state.skills_open = on;
             state.skills_offset = 0;
             Action::ToggleSkills
+        }
+        id::TOGGLE_REPUTATION => {
+            // Leave skills / craft open — same coexistence as GUIDE「可与技能 / 专业窗并存」.
+            let on = !state.reputation_open;
+            state.reputation_open = on;
+            if on {
+                state.list_offset = 0;
+            }
+            Action::ToggleReputation
         }
         id::TOGGLE_TALENTS => {
             let on = !state.talents_open;
@@ -2917,6 +2932,8 @@ fn list_pager_key(state: &UiState) -> &'static str {
         "trainer"
     } else if state.keybind_open {
         "keybind"
+    } else if state.reputation_open {
+        "reputation"
     } else {
         "spellbook"
     }
@@ -2998,6 +3015,7 @@ pub fn key_snap(state: &mut UiState, key: &str, snap: &Snapshot) -> Action {
         "p" | "P" => click_snap(state, id::TOGGLE_SPELLBOOK, snap),
         "c" | "C" => click_snap(state, id::TOGGLE_CHARACTER, snap),
         "k" | "K" => click_snap(state, id::TOGGLE_SKILLS, snap),
+        "r" | "R" => click_snap(state, id::TOGGLE_REPUTATION, snap),
         "n" | "N" => click_snap(state, id::TOGGLE_TALENTS, snap),
         "m" | "M" => click_snap(state, id::TOGGLE_MAP, snap),
         "y" | "Y" => click(state, id::CMD_ACHIEVE),

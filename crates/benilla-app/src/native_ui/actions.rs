@@ -155,6 +155,7 @@ pub(super) fn apply(
         | Action::ToggleSpellbook
         | Action::ToggleCharacter
         | Action::ToggleSkills
+        | Action::ToggleReputation
         | Action::ToggleTalents
         | Action::ToggleMap
         | Action::ToggleEsc

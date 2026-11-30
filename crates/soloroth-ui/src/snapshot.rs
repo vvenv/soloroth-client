@@ -203,6 +203,26 @@ pub struct SkillSnap {
     pub category: String,
 }
 
+/// One row in the reputation panel (header or faction standing).
+#[derive(Clone, Debug, Default)]
+pub struct RepSnap {
+    /// Section header (Alliance / Horde / …); no bar.
+    pub is_header: bool,
+    pub name: String,
+    /// Stock `standingID` 1..=8 (Hated…Exalted); 0 for headers.
+    pub standing_id: u8,
+    /// Localized rank label (友善 / Friendly / …); empty for headers.
+    pub rank_label: String,
+    /// Progress within the current rank (`standing - barMin`).
+    pub value: i32,
+    /// Rank width (`barMax - barMin`).
+    pub max: i32,
+    /// Faction description for the hover tip; often empty.
+    pub description: String,
+    /// At-war flag (Hostile or toggled).
+    pub at_war: bool,
+}
+
 /// One row in the keybind settings panel.
 #[derive(Clone, Debug, Default)]
 pub struct KeybindSnap {
@@ -659,6 +679,8 @@ pub struct Snapshot {
     pub equipment: Vec<EquipSlotSnap>,
     pub char_stats: CharStatsSnap,
     pub skills: Vec<SkillSnap>,
+    /// Flat reputation list: header rows then children (host-sorted).
+    pub reputations: Vec<RepSnap>,
     pub target: UnitSnap,
     /// `targettarget` — whom the current target is targeting.
     pub targettarget: UnitSnap,

@@ -27,6 +27,9 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     if state.skills_open {
         paint_skills(frame, state, snap);
     }
+    if state.reputation_open {
+        paint_reputation(frame, state, snap);
+    }
     if state.inspect_open {
         paint_inspect(frame, state, snap);
     }
@@ -347,13 +350,16 @@ fn tip_line_style(line: &str) -> (String, Option<[f32; 4]>) {
     (line.to_string(), None)
 }
 
-/// Approximate advance: CJK ≈ em (real glyph), ASCII ≈ 0.55 em.
-/// Bias wide so we wrap / grow the plate before the host clips mid-glyph.
+/// Approximate advance for layout / clip before the host paints.
+///
+/// The host steps `floor(advance) + 1` device px per glyph (`step_extra`). Bias for
+/// dpi≈1 (1 device px = 1 logical) so a piece-tight label never wraps mid-CJK inside
+/// a rect that still has height for a second row.
 fn tip_char_width(c: char, size: f32) -> f32 {
     if c.is_ascii() {
-        size * 0.55
+        size * 0.55 + 1.0
     } else {
-        size * 1.02
+        size + 1.0
     }
 }
 
@@ -390,12 +396,12 @@ pub(crate) fn wrap_tip_line(s: &str, max_w: f32, size: f32) -> Vec<String> {
     wrap_by_width(s, max_w, size, tip_char_width, false)
 }
 
-/// Plain (non-outline) advance: CJK ≈ em + hair for the host's +1 device step.
+/// Plain (non-outline) advance: same host +1 device-px bias as [`tip_char_width`].
 fn plain_char_width(c: char, size: f32) -> f32 {
     if c.is_ascii() {
-        size * 0.55
+        size * 0.55 + 1.0
     } else {
-        size * 1.02
+        size + 1.0
     }
 }
 
@@ -970,8 +976,8 @@ fn paint_craft_row(
     // ‹ n › · 制造 · 全部 — reserve before clipping name/reagents.
     const STEP_W: f32 = 22.0;
     const QTY_W: f32 = 28.0;
-    const CRAFT_W: f32 = 48.0;
-    const ALL_W: f32 = 48.0;
+    const CRAFT_W: f32 = 42.0;
+    const ALL_W: f32 = 42.0;
     const GAP: f32 = 3.0;
     const BTN_H: f32 = 22.0;
     // Same face size as merchant / trainer / loot (`chrome::list_row`).
@@ -986,7 +992,7 @@ fn paint_craft_row(
     let x_down = x_qty - GAP - STEP_W;
     let icon_r = Rect::new(rr.x + ICON_PAD, rr.y + (rr.h - ICON) * 0.5, ICON, ICON);
     let text_x = icon_r.right() + TEXT_GAP;
-    let text_w = (x_down - text_x - 6.0).max(40.0);
+    let text_w = x_down - text_x - 6.0;
     let row_hov = state.hover == Some(row_hid);
     let border = if row_hov {
         tokens::HOVER
@@ -1133,8 +1139,9 @@ fn paint_craft_reagents(
             return;
         }
         if !first {
+            // Seat in the remaining run so a hair-narrow sep box cannot wrap the comma.
             frame.label(
-                Rect::new(x, rect.y, sep_w, rect.h),
+                Rect::new(x, rect.y, (rect.right() - x).max(0.0), rect.h),
                 z,
                 SEP.to_string(),
                 SIZE,
@@ -1143,8 +1150,10 @@ fn paint_craft_reagents(
             );
             x += sep_w;
         }
+        // Remaining width, not `piece_w`: a piece-tight box wraps CJK when the estimate
+        // is still a hair short; left-aligned ink only occupies the glyph run.
         frame.label(
-            Rect::new(x, rect.y, piece_w, rect.h),
+            Rect::new(x, rect.y, (rect.right() - x).max(0.0), rect.h),
             z,
             label,
             SIZE,
@@ -1676,6 +1685,116 @@ fn paint_skills(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     paint_col(frame, cx0, left);
     if !right.is_empty() {
         paint_col(frame, cx0 + col_w + COL_GAP, right);
+    }
+}
+
+fn paint_reputation(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    // Flat list with category headers (Alliance / Horde / …): standing bars coloured
+    // like stock FACTION_BAR_COLORS; ‹ › / wheel page when the list is long.
+    const ROW_H: f32 = 24.0;
+    const NAME_W: f32 = 140.0;
+    const RANK_W: f32 = 48.0;
+    const VAL_W: f32 = 72.0;
+    let vis = crate::input::REPUTATION_VISIBLE;
+    let rows = &snap.reputations;
+    let total = rows.len();
+    let off = state
+        .list_offset
+        .min(crate::input::page_max_offset(total, vis));
+    if state.list_offset != off {
+        state.list_offset = off;
+    }
+    let h = crate::chrome::TITLE_H
+        + crate::chrome::BAND_GAP
+        + vis as f32 * ROW_H
+        + crate::chrome::PAD;
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        "reputation",
+        "声望",
+        crate::chrome::width::L,
+        h.max(300.0),
+    );
+    list_pager(frame, state, r);
+    let list_y0 = r.y + crate::chrome::TITLE_H + crate::chrome::BAND_GAP;
+    let cx0 = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+
+    if rows.is_empty() {
+        frame.label(
+            Rect::new(cx0, list_y0, cw, 24.0),
+            state.panel_paint_z + 4,
+            "（暂无声望数据）".to_string(),
+            13.0,
+            tokens::TEXT_DIM,
+            Align::Left,
+        );
+        return;
+    }
+
+    for (j, row) in rows.iter().skip(off).take(vis).enumerate() {
+        let yr = list_y0 + j as f32 * ROW_H;
+        let hr = Rect::new(cx0, yr, cw, ROW_H - 2.0);
+        if row.is_header {
+            frame.label(
+                Rect::new(hr.x, hr.y, hr.w, 18.0),
+                state.panel_paint_z + 4,
+                row.name.clone(),
+                12.0,
+                tokens::HOVER,
+                Align::Left,
+            );
+            continue;
+        }
+        let hid = HitId(id::REP_ROW_BASE.0 + j as u32);
+        let hover = state.hover == Some(hid);
+        if hover {
+            frame.fill(hr, state.panel_paint_z + 3, [1.0, 0.82, 0.0, 0.08]);
+        }
+        let bar_color = tokens::faction_bar_color(row.standing_id.max(1));
+        let frac = if row.max > 0 {
+            (row.value as f32 / row.max as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let name_w = NAME_W.min(hr.w * 0.35);
+        frame.label(
+            Rect::new(hr.x, hr.y, name_w, 18.0),
+            state.panel_paint_z + 4,
+            row.name.clone(),
+            11.0,
+            tokens::TEXT,
+            Align::Left,
+        );
+        let rank_x = hr.x + name_w + 6.0;
+        frame.label(
+            Rect::new(rank_x, hr.y, RANK_W, 18.0),
+            state.panel_paint_z + 4,
+            row.rank_label.clone(),
+            11.0,
+            bar_color,
+            Align::Left,
+        );
+        let val_x = hr.right() - VAL_W;
+        let bar_x = rank_x + RANK_W + 6.0;
+        let bar_w = (val_x - 6.0 - bar_x).max(32.0);
+        let br = Rect::new(bar_x, hr.y + 6.0, bar_w, 10.0);
+        frame.bar(br, state.panel_paint_z + 4, frac, bar_color);
+        frame.label(
+            Rect::new(val_x, hr.y, VAL_W, 18.0),
+            state.panel_paint_z + 4,
+            format!("{}/{}", row.value, row.max),
+            11.0,
+            tokens::TEXT_DIM,
+            Align::Right,
+        );
+        frame.hits.push(crate::quad::Hit {
+            id: hid,
+            rect: hr,
+            z: state.panel_paint_z + 6,
+        });
     }
 }
 

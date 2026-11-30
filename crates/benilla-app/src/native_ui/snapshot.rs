@@ -16,8 +16,8 @@ use soloroth_ui::snapshot::{
     ConfirmKind, CraftDifficulty, CraftReagent, CraftRow, DungeonBossSnap, DungeonSnap, EquipSlotSnap,
     FarmSnap, GossipOptionSnap, InspectSnap, ItemRow, KeybindSnap, LogLine, MapContinentSheetSnap,
     MapCorpseSnap, MapLandmarkSnap, MapOverlaySnap, MapPlaceSnap, MapPoiSnap, MapZoneSnap,
-    OptionsSnap, SkillSnap, Snapshot, SpellTabSnap, TalentNodeSnap, TalentTabSnap, TrackButtonSnap,
-    UnitSnap,
+    OptionsSnap, RepSnap, SkillSnap, Snapshot, SpellTabSnap, TalentNodeSnap, TalentTabSnap,
+    TrackButtonSnap, UnitSnap,
 };
 use soloroth_ui::Mode;
 
@@ -116,6 +116,8 @@ pub(super) struct SnapSources<'w, 's> {
     pub cooldowns: Option<Res<'w, Cooldowns>>,
     pub action_memory: Option<Res<'w, ActionStateMemory>>,
     pub skill_lines: Option<Res<'w, SkillLines>>,
+    pub factions: Option<Res<'w, crate::target::Factions>>,
+    pub reputations: Option<Res<'w, crate::net::Reputations>>,
     /// The registrar's latches (skinning spell id, …) for world tooltips.
     pub learned: Option<Res<'w, LearnedAbilities>>,
     pub spell_mods: Option<Res<'w, SpellModifiers>>,
@@ -293,6 +295,7 @@ pub(super) fn build(
         }
         fill_craft(&mut snap, src, store);
         fill_skills(&mut snap, src, store);
+        fill_reputations(&mut snap, src, store);
 
         if let Some(pet_guid) = store.0.unit_pet_guid().filter(|g| *g != 0) {
             if let Some(pet_store) = src.objects.store(pet_guid) {
@@ -3099,6 +3102,83 @@ fn display_auras(auras: Vec<AuraSnap>) -> Vec<AuraSnap> {
     helpful.truncate(8);
     harmful.truncate(8usize.saturating_sub(helpful.len()));
     helpful.into_iter().chain(harmful).take(8).collect()
+}
+
+fn fill_reputations(snap: &mut Snapshot, src: &SnapSources, store: &ObjectStore) {
+    let (Some(factions), Some(reps)) = (src.factions.as_ref(), src.reputations.as_ref()) else {
+        return;
+    };
+    let race = store.0.unit_race().unwrap_or(1);
+    let class = store.0.unit_class().unwrap_or(1);
+    let catalog = factions.catalog();
+    // Visible non-header children, keyed by parent team name (stock header / FACTION_OTHER).
+    let mut children: Vec<(String, benilla_ui::script::FactionEntry)> = Vec::new();
+    for (faction_id, info) in catalog.reputation_factions() {
+        let (flags, wire) =
+            usize::try_from(info.rep_index).map_or((0, 0), |i| reps.slot(i));
+        let Some(row) =
+            crate::ui_reputation::reputation_row(faction_id, info, catalog, flags, wire, race, class)
+        else {
+            continue;
+        };
+        if !row.visible || row.is_header || row.inactive {
+            continue;
+        }
+        let header = if row.parent_id == 0 {
+            "其他".to_string()
+        } else {
+            catalog
+                .faction_name(row.parent_id)
+                .unwrap_or("其他")
+                .to_string()
+        };
+        children.push((header, row));
+    }
+    children.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+    });
+    let mut out: Vec<RepSnap> = Vec::new();
+    let mut last_header = String::new();
+    for (header, e) in children {
+        if header != last_header {
+            out.push(RepSnap {
+                is_header: true,
+                name: header.clone(),
+                ..Default::default()
+            });
+            last_header = header;
+        }
+        let span = (e.bar_max - e.bar_min).max(1);
+        let within = (e.standing - e.bar_min).clamp(0, span);
+        out.push(RepSnap {
+            is_header: false,
+            name: e.name,
+            standing_id: e.standing_id,
+            rank_label: standing_label_zh(e.standing_id),
+            value: within,
+            max: span,
+            description: e.description,
+            at_war: e.at_war,
+        });
+    }
+    snap.reputations = out;
+}
+
+/// zhCN `FACTION_STANDING_LABEL<n>` stand-ins (product UI is Chinese-facing).
+fn standing_label_zh(standing_id: u8) -> String {
+    match standing_id {
+        1 => "仇恨",
+        2 => "敌对",
+        3 => "冷淡",
+        4 => "中立",
+        5 => "友善",
+        6 => "尊敬",
+        7 => "崇敬",
+        8 => "崇拜",
+        _ => "",
+    }
+    .to_string()
 }
 
 fn fill_skills(snap: &mut Snapshot, src: &SnapSources, store: &ObjectStore) {

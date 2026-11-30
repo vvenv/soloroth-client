@@ -255,6 +255,11 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         let ach_id = crate::input::ach_row_id_at(state, snap, vis)?;
         return crate::features::achievement_hover_tip(snap, ach_id);
     }
+    if (id::REP_ROW_BASE.0..id::REP_ROW_BASE.0 + id::REP_ROW_COUNT).contains(&id.0) {
+        let j = (id.0 - id::REP_ROW_BASE.0) as usize;
+        let abs = j + state.list_offset;
+        return snap.reputations.get(abs).and_then(reputation_row_tip);
+    }
     if (id::CHAR_STAT_BASE.0..id::CHAR_STAT_BASE.0 + id::CHAR_STAT_COUNT).contains(&id.0) {
         let i = (id.0 - id::CHAR_STAT_BASE.0) as usize;
         return char_stat_tooltip(i, snap);
@@ -303,6 +308,7 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         (id::CMD_DUNGEON.0, "副本 (L)"),
         (id::TOGGLE_MENU.0, "菜单 (Esc)"),
         (id::TOGGLE_SKILLS.0, "技能 (K)"),
+        (id::TOGGLE_REPUTATION.0, "声望 (R)"),
         (id::TRACK_HERBS.0, "寻找草药"),
         (id::TRACK_MINERALS.0, "寻找矿物"),
     ];
@@ -310,6 +316,26 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
         return Some((*tip).to_string());
     }
     snap.tooltip.clone()
+}
+
+fn reputation_row_tip(row: &crate::snapshot::RepSnap) -> Option<String> {
+    if row.is_header || row.name.is_empty() {
+        return None;
+    }
+    let mut lines = vec![row.name.clone()];
+    if !row.rank_label.is_empty() {
+        lines.push(format!(
+            "{}  {}/{}",
+            row.rank_label, row.value, row.max
+        ));
+    }
+    if row.at_war {
+        lines.push("交战中".into());
+    }
+    if !row.description.is_empty() {
+        lines.push(row.description.clone());
+    }
+    Some(lines.join("\n"))
 }
 
 /// XP strip hover: current / next-level, percent, remaining, optional rested pool.

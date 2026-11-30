@@ -145,6 +145,8 @@ pub struct UiState {
     pub character_open: bool,
     /// Standalone skills panel (K).
     pub skills_open: bool,
+    /// Standalone reputation panel (R).
+    pub reputation_open: bool,
     /// Inspect / observe another player.
     pub inspect_open: bool,
     /// Unit-frame right-click context menu (观察 / 重置副本 / …).
@@ -380,6 +382,7 @@ impl UiState {
         push(self.craft_open, "craft");
         push(self.character_open, "character");
         push(self.skills_open, "skills");
+        push(self.reputation_open, "reputation");
         push(self.inspect_open, "inspect");
         push(self.talents_open, "talents");
         push(self.map_open, "map");
@@ -467,6 +470,9 @@ impl UiState {
                 self.skills_open = false;
                 self.skills_offset = 0;
             }
+            "reputation" => {
+                self.reputation_open = false;
+            }
             "inspect" => self.inspect_open = false,
             "talents" => {
                 self.talents_open = false;
@@ -522,6 +528,7 @@ impl UiState {
         self.character_open = false;
         self.char_model_drag = None;
         self.skills_open = false;
+        self.reputation_open = false;
         self.inspect_open = false;
         self.unit_menu = None;
         self.map_menu = None;
@@ -572,6 +579,7 @@ impl Default for UiState {
             spell_tab: 0,
             character_open: false,
             skills_open: false,
+            reputation_open: false,
             inspect_open: false,
             unit_menu: None,
             map_menu: None,
@@ -718,6 +726,11 @@ pub mod id {
     pub const TOGGLE_SKILLS: HitId = HitId(16);
     /// Open / close the bank anywhere (self as banker).
     pub const CMD_BANK: HitId = HitId(17);
+    /// Standalone reputation panel (R / TOGGLECHARACTER1).
+    pub const TOGGLE_REPUTATION: HitId = HitId(18);
+    /// Visible reputation rows (`list_offset` + j); +j indexes painted faces.
+    pub const REP_ROW_BASE: HitId = HitId(1650);
+    pub const REP_ROW_COUNT: u32 = 24;
     pub const CMD_TELEPORT: HitId = HitId(20);
     pub const CMD_ITEMS: HitId = HitId(21);
     pub const CMD_COMPANIONS: HitId = HitId(22);
