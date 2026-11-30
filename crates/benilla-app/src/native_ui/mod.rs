@@ -2031,7 +2031,7 @@ fn world_unit_tooltip(
         let color = player_skinning_value(src).map_or(SKIN_COLOR_UNKNOWN, |value| {
             skill_difficulty_color(required, value)
         });
-        lines.push(format!("{color}【可剥皮】"));
+        lines.push(format!("{color}可剥皮"));
     }
     Some(lines.join("\n"))
 }
