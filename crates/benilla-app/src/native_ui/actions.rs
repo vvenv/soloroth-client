@@ -1447,10 +1447,29 @@ fn apply_modal(
     }
 }
 
-/// Re-exec this binary with its original arguments, replacing the process image in-place.
-/// On Unix `exec` does not return on success; on failure the process continues to its normal exit.
+/// Re-exec the client, replacing the process image in-place.
+///
+/// Prefers `SOLOROTH_START_SCRIPT` (set by `bundle.sh`) so the restart runs
+/// through `start-client.sh` → `stage_client`, which copies a freshly compiled
+/// binary into the app bundle before exec-ing it.  Falls back to `current_exe()`
+/// when the env var is absent (e.g. launched by hand outside the scripts).
+/// On Unix `exec` does not return on success; on failure the process continues
+/// to its normal exit.
 fn restart_game() {
     use std::os::unix::process::CommandExt;
+
+    if let Ok(script) = std::env::var("SOLOROTH_START_SCRIPT") {
+        let path = std::path::PathBuf::from(&script);
+        if path.is_file() {
+            info!("restart: exec start-client.sh {:?}", path);
+            let err = std::process::Command::new(&path).exec();
+            error!("restart: exec start-client.sh failed — {err}");
+            return;
+        }
+        error!("restart: SOLOROTH_START_SCRIPT set but not found — {:?}", path);
+    }
+
+    // Fallback: re-exec the current binary directly (no stage_client update).
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
