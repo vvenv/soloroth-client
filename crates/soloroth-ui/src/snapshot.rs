@@ -583,6 +583,10 @@ pub enum ConfirmKind {
     EquipBind { index: u32 },
     AutoEquipBind { index: u32 },
     UseBind,
+    /// Enchant apply will soulbind the target item (`BIND_ENCHANT`).
+    EnchantBind,
+    /// Replace an existing enchant (`REPLACE_ENCHANT`); body names old then new.
+    EnchantReplace,
     PartyInvite,
     /// Innkeeper hearthstone bind (`CONFIRM_BINDER`).
     Binder,

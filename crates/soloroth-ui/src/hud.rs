@@ -1567,10 +1567,12 @@ fn paint_chat_box(frame: &mut Frame, state: &mut UiState, snap: &Snapshot, bar_t
 
 fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // One unified grid: flat snap.bag (backpack + equipped bags concatenated).
+    // Band rhythm matches talents: PAD around title / tabs / canvas well / footer;
+    // the icon grid sits inside a bordered canvas with PAD inset (talent canvas).
     let cols = 8usize;
     let slot = 36.0;
-    let gap = 2.0;
-    let pad = 8.0;
+    let gap = 6.0;
+    let pad = crate::chrome::PAD;
     let slots = &snap.bag;
     let filter = state.bag_filter;
     // 「全部」keeps empty seats (capacity + drag targets). Other tabs pack matches only
@@ -1590,20 +1592,23 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // Paint only real seats — do not pad the last row out to `cols` (that inflated capacity).
     let n = paint_idx.len().max(if filter == 0 { 16 } else { 1 });
     let rows = ((n + cols - 1) / cols).max(1);
-    let filter_h = 26.0;
-    let filter_btn_h = crate::chrome::TOOL_H;
+    let filter_h = crate::chrome::TOOL_H;
     let face_slot: f32 = 24.0;
     let footer_h = face_slot.max(crate::chrome::FOOTER_H);
-    // Exact grid width (same 8-col rhythm as the bank); do not tier-bump.
-    let w = pad * 2.0 + cols as f32 * (slot + gap);
-    // Header→tabs uses PAD (via after_title); body→footer stays tight + bottom BAND_GAP.
+    // Grid without a trailing slot-gap; canvas adds PAD on every side (talent well).
+    let grid_w = cols as f32 * slot + cols.saturating_sub(1) as f32 * gap;
+    let grid_h = rows as f32 * slot + rows.saturating_sub(1) as f32 * gap;
+    let canvas_w = grid_w + pad * 2.0;
+    let canvas_h = grid_h + pad * 2.0;
+    let w = pad * 2.0 + canvas_w;
     let h = crate::chrome::TITLE_H
-        + crate::chrome::PAD
+        + pad
         + filter_h
-        + rows as f32 * (slot + gap)
-        + crate::chrome::GAP_TIGHT
+        + pad
+        + canvas_h
+        + pad
         + footer_h
-        + crate::chrome::BAND_GAP;
+        + pad;
     let r = crate::chrome::panel_rect(
         state,
         snap,
@@ -1626,13 +1631,14 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     );
 
     let filter_labels = ["全部", "装备", "消耗", "配方", "垃圾"];
-    // Full-width row: tabs evenly distribute across the panel, no 56px cap.
-    let fw = (r.w - pad * 2.0) / filter_labels.len() as f32;
+    // Full-width row: tabs evenly distribute across the content column.
+    let cx = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+    let fw = cw / filter_labels.len() as f32;
     let tool_y = crate::chrome::after_title(r);
-    let fy = tool_y + (filter_h - filter_btn_h) * 0.5;
     for (i, label) in filter_labels.iter().enumerate() {
         let hid = HitId(id::BAG_FILTER_BASE.0 + i as u32);
-        let fr = Rect::new(r.x + pad + i as f32 * fw, fy, fw, filter_btn_h);
+        let fr = Rect::new(cx + i as f32 * fw, tool_y, fw, filter_h);
         frame.button(
             hid,
             fr,
@@ -1642,13 +1648,16 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         );
     }
 
-    let y0 = tool_y + filter_h;
+    let canvas = Rect::new(cx, tool_y + filter_h + pad, cw, canvas_h);
+    frame.border_box(canvas, z + 3, tokens::SLOT, tokens::BORDER);
+    let gx = canvas.x + pad;
+    let gy = canvas.y + pad;
     for paint_i in 0..n {
         let c = paint_i % cols;
         let row = paint_i / cols;
         let sr = Rect::new(
-            r.x + pad + c as f32 * (slot + gap),
-            y0 + row as f32 * (slot + gap),
+            gx + c as f32 * (slot + gap),
+            gy + row as f32 * (slot + gap),
             slot,
             slot,
         );
@@ -1703,15 +1712,10 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         }
     }
 
-    // Footer: equipped bag faces (left) + purse (right). Bottom inset = chrome PAD
-    // (horizontal still uses the bag grid's local `pad`).
-    let footer = Rect::new(
-        r.x + pad,
-        r.bottom() - footer_h - crate::chrome::PAD,
-        r.w - pad * 2.0,
-        footer_h,
-    );
+    // Footer: equipped bag faces (left) + purse (right). Same PAD inset as talents.
+    let footer = crate::chrome::footer_band(r, footer_h);
     let face_y = footer.y + (footer.h - face_slot) * 0.5;
+    let face_gap = 4.0;
     crate::chrome::paint_bag_face_row(
         frame,
         state,
@@ -1719,7 +1723,7 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         id::BAG_FACE_BASE,
         Rect::new(footer.x, face_y, 0.0, 0.0),
         face_slot,
-        gap,
+        face_gap,
         z + 8,
     );
     let money_w = 140.0;

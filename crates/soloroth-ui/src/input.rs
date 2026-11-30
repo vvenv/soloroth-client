@@ -3939,6 +3939,16 @@ mod action_drag_tests {
     }
 
     #[test]
+    fn equip_left_click_unequips_action_when_item_target_armed() {
+        // Host drain turns Unequip into an item-target bind while targeting is armed.
+        let mut snap = Snapshot::default();
+        snap.wants_item_target = true;
+        let mut state = UiState::default();
+        let slot = HitId(id::EQUIP_BASE.0 + 15); // main hand
+        assert_eq!(click_snap(&mut state, slot, &snap), Action::Unequip(15));
+    }
+
+    #[test]
     fn bank_left_click_picks_up_right_click_withdraws() {
         let mut snap = Snapshot::default();
         snap.bank = vec![BagSlot {

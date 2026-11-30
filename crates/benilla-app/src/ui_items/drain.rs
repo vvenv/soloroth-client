@@ -74,6 +74,8 @@ pub(crate) struct ScriptItemUse<'w, 's> {
     requirements: super::RequirementsLive<'w, 's>,
     /// Item-target spell bind (Disenchant, enchant scroll, poison): parked confirm + enchant rows.
     parked: ResMut<'w, crate::spell::targeting::EnchantConfirmItem>,
+    /// Native `BIND_ENCHANT` / `REPLACE_ENCHANT` modal (FrameXML StaticPopup skipped).
+    native_enchant: ResMut<'w, crate::spell::targeting::PendingEnchantConfirm>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
 }
 
@@ -394,6 +396,7 @@ impl ScriptItemUse<'_, '_> {
                 },
             );
             if let Some(popup) = popup {
+                self.native_enchant.latch(&popup);
                 popup.fire(script);
             }
             script.set_item_pick_armed(
@@ -540,11 +543,14 @@ impl ScriptItemUse<'_, '_> {
 
     /// Native paper-doll click while an item-target spell is armed: bind like
     /// `PickupInventoryItem` (`0x4c76df`). `wire_slot` is 0-based (equip 0..=18). Returns whether
-    /// targeting took the click.
+    /// targeting took the click. `script` is optional — native UI latches confirms without
+    /// FrameXML; when present, the stock `BIND_ENCHANT` / `REPLACE_ENCHANT` events still fire.
+    /// `hint_guid` is the painted equipment guid (preferred when the store read races).
     pub(crate) fn pick_inventory_wire(
         &mut self,
-        script: &mut UiScript,
+        mut script: Option<&mut UiScript>,
         wire_slot: u8,
+        hint_guid: Option<u64>,
     ) -> bool {
         if !self
             .ladder
@@ -556,25 +562,50 @@ impl ScriptItemUse<'_, '_> {
         if wire_slot >= 19 {
             return false;
         }
-        let popup = crate::spell::targeting::pick_item(
+        // Prefer the painted guid, then SelfPlayer (same as UseInventoryItem), then
+        // Objects.player_fields — a miss used to no-op the click with targeting stuck on.
+        let guid = hint_guid
+            .filter(|&g| g != 0)
+            .or_else(|| {
+                self.self_q.iter().next().and_then(|store| {
+                    slot_guid(&store.0, EQUIPMENT_BAG, wire_slot, &self.ladder.objects)
+                })
+            })
+            .or_else(|| {
+                self.ladder.objects.player_fields().and_then(|fields| {
+                    slot_guid(fields, EQUIPMENT_BAG, wire_slot, &self.ladder.objects)
+                })
+            });
+        let Some(guid) = guid else {
+            debug!(
+                "ui_items: native inventory pick wire {wire_slot} — empty / unresolved; mode kept"
+            );
+            if let Some(script) = script {
+                script.set_item_pick_armed(true);
+                script.set_spell_targeting(true);
+            }
+            return true;
+        };
+        let popup = crate::spell::targeting::gate_item_guid(
             &mut self.ladder,
             self.enchants.as_deref(),
             &mut self.parked,
-            benilla_ui::script::ItemPick {
-                bag: EQUIPMENT_BAG,
-                slot: u32::from(wire_slot) + 1,
-                may_cast: true,
-            },
+            guid,
         );
         if let Some(popup) = popup {
-            popup.fire(script);
+            self.native_enchant.latch(&popup);
+            if let Some(ref mut script) = script {
+                popup.fire(script);
+            }
         }
-        script.set_item_pick_armed(
-            self.ladder
-                .ground
-                .wants(crate::spell::targeting::TargetingWants::Item),
-        );
-        script.set_spell_targeting(self.ladder.ground.active());
+        let armed = self
+            .ladder
+            .ground
+            .wants(crate::spell::targeting::TargetingWants::Item);
+        if let Some(script) = script {
+            script.set_item_pick_armed(armed);
+            script.set_spell_targeting(self.ladder.ground.active());
+        }
         true
     }
 
@@ -814,6 +845,7 @@ mod tests {
             .init_resource::<crate::ui_tradeskill::TradeSkillOpens>()
             .init_resource::<crate::spell::targeting::SpellTargeting>()
             .init_resource::<crate::spell::targeting::EnchantConfirmItem>()
+            .init_resource::<crate::spell::targeting::PendingEnchantConfirm>()
             .init_resource::<crate::spell::HeldForPick>()
             .init_resource::<Items>()
             .init_resource::<crate::net::GuidIndex>()

@@ -112,6 +112,8 @@ impl Plugin for SpellPlugin {
             .init_resource::<ScriptCastPermit>()
             .init_resource::<CursorPicks>()
             .init_resource::<targeting::EnchantConfirmItem>()
+            .init_resource::<targeting::PendingEnchantConfirm>()
+            .init_resource::<targeting::NativeEnchantModalReq>()
             .init_resource::<targeting::PicksSelf>()
             .init_resource::<targeting::CorpsePick>()
             .init_resource::<targeting::UnitPick>()

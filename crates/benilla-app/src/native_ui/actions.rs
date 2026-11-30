@@ -68,6 +68,8 @@ pub(super) fn apply(
     death_net: Option<&mut crate::death::DeathNet>,
     death_latches: Option<&mut crate::death::DeathLatches>,
     pending_use: Option<&mut crate::ui_bind_confirm::PendingBindOnUse>,
+    pending_enchant: Option<&mut crate::spell::targeting::PendingEnchantConfirm>,
+    enchant_req: Option<&mut crate::spell::targeting::NativeEnchantModalReq>,
     binder: Option<&mut crate::ui_binder::BinderState>,
 ) -> bool {
     match action {
@@ -338,7 +340,12 @@ pub(super) fn apply(
         }
         Action::Unequip(slot) => {
             // Drain checks item-target spells (Disenchant / enchant scroll) before unequip.
-            inv_clicks.0.push(slot);
+            // Prefer the painted equipment guid so bind does not depend on a second store read.
+            let guid = frame_snap
+                .and_then(|s| s.equipment.get(slot as usize))
+                .filter(|e| !e.empty && e.guid != 0)
+                .map(|e| e.guid);
+            inv_clicks.0.push(super::NativeInvClick { slot, guid });
         }
         Action::PlaceSpellOnBar {
             spell_id,
@@ -660,6 +667,8 @@ pub(super) fn apply(
                 death_net,
                 death_latches,
                 pending_use,
+                pending_enchant,
+                enchant_req,
                 binder,
                 log,
             );
@@ -676,6 +685,8 @@ pub(super) fn apply(
                 death_net,
                 death_latches,
                 pending_use,
+                pending_enchant,
+                enchant_req,
                 binder,
                 log,
             );
@@ -692,6 +703,8 @@ pub(super) fn apply(
                 death_net,
                 death_latches,
                 pending_use,
+                pending_enchant,
+                enchant_req,
                 binder,
                 log,
             );
@@ -1204,6 +1217,8 @@ fn apply_modal(
     death_net: Option<&mut crate::death::DeathNet>,
     death_latches: Option<&mut crate::death::DeathLatches>,
     pending_use: Option<&mut crate::ui_bind_confirm::PendingBindOnUse>,
+    pending_enchant: Option<&mut crate::spell::targeting::PendingEnchantConfirm>,
+    enchant_req: Option<&mut crate::spell::targeting::NativeEnchantModalReq>,
     binder: Option<&mut crate::ui_binder::BinderState>,
     log: &mut NativeLog,
 ) {
@@ -1259,6 +1274,31 @@ fn apply_modal(
             } else if let Some(pending) = pending_use {
                 pending.0 = None;
                 log.push("取消使用绑定".into());
+            }
+        }
+        ConfirmKind::EnchantBind | ConfirmKind::EnchantReplace => {
+            if accept {
+                // Native UI has no lent call host; queue for `drain_native_enchant_confirm`
+                // (same reason death modals skip `RepopMe()`).
+                let confirm = if matches!(kind, ConfirmKind::EnchantBind) {
+                    benilla_ui::script::EnchantConfirm::Bind
+                } else {
+                    benilla_ui::script::EnchantConfirm::Replace
+                };
+                if let Some(req) = enchant_req {
+                    req.0 = Some(confirm);
+                    log.push(if matches!(kind, ConfirmKind::EnchantBind) {
+                        "已确认附魔绑定".into()
+                    } else {
+                        "已确认替换附魔".into()
+                    });
+                } else {
+                    log.push("附魔确认失败：无附魔状态".into());
+                }
+            } else if let Some(pending) = pending_enchant {
+                // Stock decline leaves the targeting cursor up; only dismiss the native dialog.
+                pending.clear();
+                log.push("取消附魔确认".into());
             }
         }
         ConfirmKind::PartyInvite => {

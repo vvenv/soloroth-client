@@ -122,6 +122,8 @@ pub(super) struct SnapSources<'w, 's> {
     pub targeting: CastTargeting<'w, 's>,
     /// Cursor word for Disenchant / enchant scroll / poison item binds.
     pub spell_targeting: Option<Res<'w, SpellTargeting>>,
+    /// Native `BIND_ENCHANT` / `REPLACE_ENCHANT` (FrameXML StaticPopup skipped).
+    pub pending_enchant: Option<Res<'w, crate::spell::targeting::PendingEnchantConfirm>>,
     pub death_net: Option<Res<'w, DeathNet>>,
     pub death_latches: Option<Res<'w, DeathLatches>>,
     pub group_state: Option<Res<'w, GroupState>>,
@@ -1115,6 +1117,39 @@ fn fill_modals(snap: &mut Snapshot, src: &SnapSources, me: Option<&ObjectStore>)
             ok_enabled: true,
         });
         return;
+    }
+
+    // Enchant scroll / Disenchant-style item bind: only while item targeting is still armed.
+    let item_targeting = src
+        .spell_targeting
+        .as_ref()
+        .is_some_and(|t| t.wants(crate::spell::targeting::TargetingWants::Item));
+    if item_targeting {
+        if let Some(kind) = src.pending_enchant.as_ref().and_then(|p| p.0.clone()) {
+            let (kind, title, body) = match kind {
+                crate::spell::targeting::EnchantConfirmKind::Bind => (
+                    ConfirmKind::EnchantBind,
+                    "附魔",
+                    "附魔这件物品会使其与你绑定。".to_string(),
+                ),
+                crate::spell::targeting::EnchantConfirmKind::Replace { existing, new } => (
+                    ConfirmKind::EnchantReplace,
+                    "替换附魔",
+                    format!("你想用「{new}」替换「{existing}」吗？"),
+                ),
+            };
+            snap.modal = Some(ConfirmDialogSnap {
+                kind,
+                title: title.into(),
+                body,
+                ok: "确定".into(),
+                cancel: Some("取消".into()),
+                alt: None,
+                icon: None,
+                ok_enabled: true,
+            });
+            return;
+        }
     }
 
     if let Some(inviter) = src

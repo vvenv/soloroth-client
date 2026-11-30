@@ -16,6 +16,42 @@ use crate::query_cache::Ask;
 #[derive(Resource, Default)]
 pub(crate) struct EnchantConfirmItem(Option<u64>);
 
+/// Native UI stand-in for stock `BIND_ENCHANT` / `REPLACE_ENCHANT` StaticPopup (FrameXML is
+/// skipped under `WOW_NATIVE_UI`). Latched when [`ConfirmPopup`] would fire; cleared on decline,
+/// successful bind, or when item-targeting ends.
+#[derive(Resource, Default)]
+pub(crate) struct PendingEnchantConfirm(pub(crate) Option<EnchantConfirmKind>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EnchantConfirmKind {
+    /// Stock `BIND_ENCHANT`: enchanting will soulbind the item.
+    Bind,
+    /// Stock `REPLACE_ENCHANT`: replace an existing enchant (old name, then new).
+    Replace { existing: String, new: String },
+}
+
+impl PendingEnchantConfirm {
+    pub(crate) fn latch(&mut self, popup: &ConfirmPopup) {
+        self.0 = Some(match popup {
+            ConfirmPopup::Bind => EnchantConfirmKind::Bind,
+            ConfirmPopup::Replace { existing, new } => EnchantConfirmKind::Replace {
+                existing: existing.clone(),
+                new: new.clone(),
+            },
+        });
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// Native modal Accept queued for [`drain_native_enchant_confirm`] (no FrameXML / call host).
+#[derive(Resource, Default)]
+pub(crate) struct NativeEnchantModalReq(
+    pub(crate) Option<benilla_ui::script::EnchantConfirm>,
+);
+
 /// The clicked item as `0x495d60` reads it: template type fields, the rest off the item object.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ClickedItem {
@@ -288,6 +324,17 @@ fn bind_trade_slot(ladder: &mut crate::spell::CastLadder) {
 
 /// The partner's non-traded slot as the trade bind names it, 0-based (`0x6e6925`).
 const ENCHANT_TRADE_SLOT: u8 = 6;
+
+/// Native paper-doll bind: same as [`gate_item`] unconfirmed with the protected-action gate open
+/// (`may_cast: true`). Guid is resolved by the caller (SelfPlayer store first).
+pub(crate) fn gate_item_guid(
+    ladder: &mut crate::spell::CastLadder,
+    enchants: Option<&crate::items::Enchants>,
+    parked: &mut EnchantConfirmItem,
+    item_guid: u64,
+) -> Option<ConfirmPopup> {
+    gate_item(ladder, enchants, parked, item_guid, false, true)
+}
 
 /// `0x495d60` on `item_guid`: run [`item_bind_verdict`] and on a pass bind the item for `SendCast
 /// 0x6e54f0` (`CMSG_CAST_SPELL` for an enchant, `CMSG_USE_ITEM` for a poison bottle). A confirm

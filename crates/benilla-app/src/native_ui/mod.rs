@@ -123,9 +123,17 @@ pub(crate) struct NativeBagUse {
 #[derive(Resource, Default)]
 pub(crate) struct NativeBagUses(pub(crate) Vec<NativeBagUse>);
 
-/// Queued paper-doll slot clicks (0-based wire); item-target spells bind, else unequip.
+/// Queued paper-doll slot click: 0-based wire slot + optional item guid from the last paint
+/// (used when item-target bind must not depend on a second store lookup).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NativeInvClick {
+    pub(crate) slot: u8,
+    pub(crate) guid: Option<u64>,
+}
+
+/// Queued paper-doll slot clicks; item-target spells bind, else unequip.
 #[derive(Resource, Default)]
-pub(crate) struct NativeInvClicks(pub(crate) Vec<u8>);
+pub(crate) struct NativeInvClicks(pub(crate) Vec<NativeInvClick>);
 
 /// Open talent tab nodes: (talent_id, current_rank, learnable).
 #[derive(Resource, Default)]
@@ -374,6 +382,8 @@ struct ActionSinks<'w> {
     death_net: Option<ResMut<'w, crate::death::DeathNet>>,
     death_latches: Option<ResMut<'w, crate::death::DeathLatches>>,
     pending_use: Option<ResMut<'w, crate::ui_bind_confirm::PendingBindOnUse>>,
+    pending_enchant: Option<ResMut<'w, crate::spell::targeting::PendingEnchantConfirm>>,
+    enchant_req: Option<ResMut<'w, crate::spell::targeting::NativeEnchantModalReq>>,
     binder: Option<ResMut<'w, crate::ui_binder::BinderState>>,
 }
 
@@ -477,6 +487,8 @@ impl ActionSinks<'_> {
             self.death_net.as_deref_mut(),
             self.death_latches.as_deref_mut(),
             self.pending_use.as_deref_mut(),
+            self.pending_enchant.as_deref_mut(),
+            self.enchant_req.as_deref_mut(),
             self.binder.as_deref_mut(),
         );
         if save_layout {
@@ -626,6 +638,13 @@ impl Plugin for NativeUiPlugin {
                 )
                     .chain()
                     .after(native_paint),
+            )
+            // Kept out of the 20-system chain above; still after bag/equip item-target drains.
+            .add_systems(
+                Update,
+                drain_native_enchant_confirm
+                    .run_if(native_on)
+                    .after(drain_inv_clicks),
             );
     }
 }
@@ -3489,7 +3508,38 @@ fn parse_item_hyperlink(text: &str) -> Option<(u32, u32, u32, u32)> {
     Some((entry, enchant, prop, suffix))
 }
 
+/// Native `BIND_ENCHANT` / `REPLACE_ENCHANT` Accept: apply without a lent call host.
+fn drain_native_enchant_confirm(
+    mut req: ResMut<crate::spell::targeting::NativeEnchantModalReq>,
+    mut pending: ResMut<crate::spell::targeting::PendingEnchantConfirm>,
+    mut parked: ResMut<crate::spell::targeting::EnchantConfirmItem>,
+    mut ladder: crate::spell::CastLadder,
+    enchants: Option<Res<crate::items::Enchants>>,
+    mut script: Option<NonSendMut<UiScript>>,
+) {
+    let Some(confirm) = req.0.take() else {
+        return;
+    };
+    pending.clear();
+    let popup = crate::spell::targeting::confirm_enchant(
+        &mut ladder,
+        enchants.as_deref(),
+        &mut parked,
+        benilla_ui::script::EnchantAnswer {
+            confirm,
+            may_cast: true,
+        },
+    );
+    if let Some(popup) = popup {
+        pending.latch(&popup);
+        if let Some(script) = script.as_deref_mut() {
+            popup.fire(script);
+        }
+    }
+}
+
 /// Paper-doll clicks: item-target bind when armed, else unequip into the backpack.
+/// Native UI does not need FrameXML — bind works with or without a VM.
 fn drain_inv_clicks(
     mut clicks: ResMut<NativeInvClicks>,
     mut log: ResMut<NativeLog>,
@@ -3497,21 +3547,17 @@ fn drain_inv_clicks(
     mut item_use: ScriptItemUse,
     commands: Option<Res<NetCommands>>,
 ) {
-    let Some(script) = script.as_deref_mut() else {
-        clicks.0.clear();
-        return;
-    };
-    for slot in clicks.0.drain(..) {
-        if item_use.pick_inventory_wire(script, slot) {
+    for click in clicks.0.drain(..) {
+        if item_use.pick_inventory_wire(script.as_deref_mut(), click.slot, click.guid) {
             continue;
         }
         if let Some(c) = commands.as_deref() {
             let _ = c.0.send(ClientCommand::AutoStoreBagItem {
                 src_bag: 255,
-                src_slot: slot,
+                src_slot: click.slot,
                 dst_bag: 255,
             });
-            log.push(format!("卸下装备槽 {slot}"));
+            log.push(format!("卸下装备槽 {}", click.slot));
         }
     }
 }

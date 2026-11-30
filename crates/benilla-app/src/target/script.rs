@@ -231,6 +231,7 @@ mod tests {
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::CursorPicks>();
         world.init_resource::<crate::spell::targeting::EnchantConfirmItem>();
+        world.init_resource::<crate::spell::targeting::PendingEnchantConfirm>();
         world.init_resource::<scan::LastEnemy>();
         world.init_resource::<crate::names::NameCache>();
         world.init_resource::<scan::TabHistory>();

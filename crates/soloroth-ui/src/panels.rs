@@ -627,25 +627,28 @@ fn panel_shell_size(
 }
 
 fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
-    // One grid: vault ‖ bank-bag contents (same chrome rhythm as the B panel).
+    // One grid: vault ‖ bank-bag contents (same chrome rhythm as the B / talent panels).
     let cols = 8usize;
     let slot = 36.0;
-    let gap = 2.0;
-    let pad = 8.0;
+    let gap = 6.0;
+    let pad = crate::chrome::PAD;
     let slots = &snap.bank;
     // Paint only real seats — do not pad the last row out to `cols`.
     let n = slots.len().min(id::BANK_SLOT_COUNT as usize);
     let rows = ((n + cols - 1) / cols).max(1);
     let face_slot: f32 = 24.0;
     let footer_h = face_slot.max(crate::chrome::FOOTER_H);
-    // Exact grid width (same 8-col rhythm as the B panel); do not tier-bump.
-    let content_w = pad * 2.0 + cols as f32 * (slot + gap);
-    let h = crate::chrome::TITLE_H
-        + crate::chrome::PAD
-        + rows as f32 * (slot + gap)
-        + crate::chrome::GAP_TIGHT
-        + footer_h
-        + crate::chrome::BAND_GAP;
+    let grid_w = cols as f32 * slot + cols.saturating_sub(1) as f32 * gap;
+    let grid_h = rows as f32 * slot + rows.saturating_sub(1) as f32 * gap;
+    // Canvas well with PAD inset around the grid (matches bag / talent).
+    let canvas_w = grid_w + pad * 2.0;
+    let canvas_h = if slots.is_empty() {
+        24.0 + pad * 2.0
+    } else {
+        grid_h + pad * 2.0
+    };
+    let content_w = pad * 2.0 + canvas_w;
+    let h = crate::chrome::TITLE_H + pad + canvas_h + pad + footer_h + pad;
     let r = panel_shell_size(frame, state, snap, "bank", "银行", content_w, h);
     let z = state.panel_paint_z;
     // Sort: square icon button in the title strip (same seat as the bag panel).
@@ -657,10 +660,13 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         "Ability_Whirlwind",
         state.hover == Some(id::BANK_SORT),
     );
-    let y0 = crate::chrome::after_title(r);
+    let cx = crate::chrome::content_x(r);
+    let cw = crate::chrome::content_w(r);
+    let canvas = Rect::new(cx, crate::chrome::after_title(r), cw, canvas_h);
+    frame.border_box(canvas, z + 3, tokens::SLOT, tokens::BORDER);
     if slots.is_empty() {
         frame.label(
-            Rect::new(r.x + pad, y0, r.w - pad * 2.0, 24.0),
+            Rect::new(canvas.x + pad, canvas.y + pad, cw - pad * 2.0, 24.0),
             z + 4,
             "银行没有物品。",
             12.0,
@@ -668,12 +674,14 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             Align::Left,
         );
     } else {
+        let gx = canvas.x + pad;
+        let gy = canvas.y + pad;
         for (i, slot_s) in slots.iter().take(n).enumerate() {
             let c = i % cols;
             let row = i / cols;
             let sr = Rect::new(
-                r.x + pad + c as f32 * (slot + gap),
-                y0 + row as f32 * (slot + gap),
+                gx + c as f32 * (slot + gap),
+                gy + row as f32 * (slot + gap),
                 slot,
                 slot,
             );
@@ -730,13 +738,7 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     }
 
     // Footer: bank-bag faces only (no「银行背包」label — same as the B panel).
-    // Bottom inset = chrome PAD; horizontal matches the grid's local `pad`.
-    let footer = Rect::new(
-        r.x + pad,
-        r.bottom() - footer_h - crate::chrome::PAD,
-        r.w - pad * 2.0,
-        footer_h,
-    );
+    let footer = crate::chrome::footer_band(r, footer_h);
     let face_y = footer.y + (footer.h - face_slot) * 0.5;
     crate::chrome::paint_bag_face_row(
         frame,
@@ -745,7 +747,7 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         id::BANK_BAG_FACE_BASE,
         Rect::new(footer.x, face_y, 0.0, 0.0),
         face_slot,
-        gap,
+        4.0,
         z + 8,
     );
 }

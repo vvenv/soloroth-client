@@ -48,7 +48,10 @@ pub(crate) use live::TargetingLive;
 pub(crate) use corpse::fixture as corpse_fixture;
 pub(crate) use corpse::{corpse_pick_admits, publish_corpse_pick, CorpsePick};
 pub(crate) use cursor::{drive_targeting_cursor, ground_cast_radius};
-pub(crate) use item::{pick_item, EnchantConfirmItem};
+pub(crate) use item::{
+    confirm_enchant, gate_item_guid, pick_item, EnchantConfirmItem, EnchantConfirmKind,
+    NativeEnchantModalReq, PendingEnchantConfirm,
+};
 pub(crate) use pick::{
     publish_go_pick, publish_unit_pick, spell_opens_go, GoPick, GoPickChecks, PickChecks, UnitPick,
 };
@@ -820,6 +823,8 @@ pub(crate) struct ScriptCursor<'w, 's> {
     picks: ResMut<'w, CursorPicks>,
     /// The item a confirm popup stands over, and the enchant rows the item gate reads.
     parked: ResMut<'w, EnchantConfirmItem>,
+    /// Native `BIND_ENCHANT` / `REPLACE_ENCHANT` modal latch (FrameXML StaticPopup skipped).
+    native_enchant: ResMut<'w, PendingEnchantConfirm>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
 }
 
@@ -889,12 +894,16 @@ impl ScriptCursor<'_, '_> {
         &mut self,
         pick: benilla_ui::script::ItemPick,
     ) -> Option<item::ConfirmPopup> {
-        item::pick_item(
+        let popup = item::pick_item(
             &mut self.ladder,
             self.enchants.as_deref(),
             &mut self.parked,
             pick,
-        )
+        );
+        if let Some(ref p) = popup {
+            self.native_enchant.latch(p);
+        }
+        popup
     }
 
     /// `ClickTargetTradeButton(7)` (`check`) or `ReplaceTradeEnchant()` on the partner's slot 7
@@ -920,12 +929,18 @@ impl ScriptCursor<'_, '_> {
         &mut self,
         answer: benilla_ui::script::EnchantAnswer,
     ) -> Option<item::ConfirmPopup> {
-        item::confirm_enchant(
+        // Accept clears the standing native dialog; a Bind→Replace rerun latches the next one.
+        self.native_enchant.clear();
+        let popup = item::confirm_enchant(
             &mut self.ladder,
             self.enchants.as_deref(),
             &mut self.parked,
             answer,
-        )
+        );
+        if let Some(ref p) = popup {
+            self.native_enchant.latch(p);
+        }
+        popup
     }
 }
 
@@ -968,6 +983,7 @@ mod tests {
         world.init_resource::<SpellTargeting>();
         world.init_resource::<CursorPicks>();
         world.init_resource::<EnchantConfirmItem>();
+        world.init_resource::<PendingEnchantConfirm>();
         world.init_resource::<crate::spell::HeldForPick>();
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<crate::ui_party::GroupState>();
