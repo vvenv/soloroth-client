@@ -1601,14 +1601,7 @@ fn paint_bags(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let canvas_w = grid_w + pad * 2.0;
     let canvas_h = grid_h + pad * 2.0;
     let w = pad * 2.0 + canvas_w;
-    let h = crate::chrome::TITLE_H
-        + pad
-        + filter_h
-        + pad
-        + canvas_h
-        + pad
-        + footer_h
-        + pad;
+    let h = crate::chrome::TITLE_H + pad + filter_h + pad + canvas_h + pad + footer_h + pad;
     let r = crate::chrome::panel_rect(
         state,
         snap,
@@ -1755,7 +1748,8 @@ fn paint_esc(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     // Above the panel stack band; below modal (450).
     const Z: u32 = 420;
     let w = 220.0;
-    let h = 220.0;
+    // Last button ends at r.y + 222; keep a 14px bottom inset like the title's top inset.
+    let h = 236.0;
     let r = Rect::new((snap.screen_w - w) * 0.5, (snap.screen_h - h) * 0.35, w, h);
     let content = r.inset(tokens::UF_BORDER);
     frame.backdrop_shadow(content, Z - 1, tokens::UF_BORDER);

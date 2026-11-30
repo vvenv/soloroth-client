@@ -59,17 +59,12 @@ pub(crate) fn no_login_ui() -> bool {
 }
 
 /// Soloroth native (Rust) player UI — no FrameXML frames / AddOns for the product path.
-/// On unless `$WOW_NATIVE_UI=0`. Set `WOW_NATIVE_UI=0` to fall back to stock FrameXML + AddOns.
+/// Always on; the FrameXML fallback has been removed.
 ///
 /// Deviation: the reference always loads FrameXML; Soloroth paints HUD/panels/glue in Rust.
 /// Stock `Bindings.xml` still seats on world entry so movement/look keys keep working.
 pub(crate) fn native_ui() -> bool {
-    match std::env::var("WOW_NATIVE_UI") {
-        Ok(v) if v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") => {
-            false
-        }
-        _ => true,
-    }
+    true
 }
 
 /// Soloroth product UI font override: `$SOLOROTH_UI_FONT` names a loose `.ttf/.otf` file (bare

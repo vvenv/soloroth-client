@@ -17,7 +17,7 @@ use crate::query_cache::Ask;
 pub(crate) struct EnchantConfirmItem(Option<u64>);
 
 /// Native UI stand-in for stock `BIND_ENCHANT` / `REPLACE_ENCHANT` StaticPopup (FrameXML is
-/// skipped under `WOW_NATIVE_UI`). Latched when [`ConfirmPopup`] would fire; cleared on decline,
+/// skipped; native UI is always on). Latched when [`ConfirmPopup`] would fire; cleared on decline,
 /// successful bind, or when item-targeting ends.
 #[derive(Resource, Default)]
 pub(crate) struct PendingEnchantConfirm(pub(crate) Option<EnchantConfirmKind>);

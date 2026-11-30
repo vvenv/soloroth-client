@@ -151,7 +151,7 @@ impl PluginGroup for GamePlugins {
             .add(PortraitPlugin)
             .add(TextInputPlugin)
             .add(UiScriptPlugin)
-            // Rust product UI (skips FrameXML when `WOW_NATIVE_UI` is on, the default).
+        // Rust product UI (always on; FrameXML fallback removed).
             .add(NativeUiPlugin)
             // Before CvarPlugin, so the resource exists when `load_config` applies the saved value.
             .add(crate::video::VideoPlugin)

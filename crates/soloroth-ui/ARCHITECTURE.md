@@ -7,9 +7,8 @@ Soloroth 的产品玩家界面：纯 Rust、无 Lua。本 crate 只做「事实�
 - 定位：`client/crates/soloroth-ui`（benilla 工作区成员，依赖只有 `serde`）
 - 宿主：`client/crates/benilla-app/src/native_ui/`（`NativeUiPlugin`）
 - 皮肤来源：pfUI Adapta 主题（`src/tokens.rs`）
-- 与 stock FrameXML 的关系：`WOW_NATIVE_UI`（默认开）下世界界面不加载 FrameXML/AddOns，
-  选角页 paint 由本 crate 完成、stock GlueXML 画在客户端关掉；`WOW_NATIVE_UI=0` 整体回退
-  stock FrameXML（无产品皮）
+- 与 stock FrameXML 的关系：世界界面不加载 FrameXML/AddOns，
+  选角页 paint 由本 crate 完成、stock GlueXML 画在客户端关掉；FrameXML 回退已移除
 
 ## 一、分层架构
 

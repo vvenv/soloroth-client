@@ -75,7 +75,7 @@ pub(super) fn apply(
     match action {
         Action::Quit | Action::GlueBack => return true,
         Action::Restart => {
-            crate::ui_logout::do_restart();
+            restart_game();
             return true;
         }
         Action::Logout => {
@@ -1445,4 +1445,21 @@ fn apply_modal(
             }
         }
     }
+}
+
+/// Re-exec this binary with its original arguments, replacing the process image in-place.
+/// On Unix `exec` does not return on success; on failure the process continues to its normal exit.
+fn restart_game() {
+    use std::os::unix::process::CommandExt;
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            error!("restart: could not resolve current_exe — {e}");
+            return;
+        }
+    };
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    info!("restart: exec {:?} {:?}", exe, args);
+    let err = std::process::Command::new(&exe).args(&args).exec();
+    error!("restart: exec failed — {err}");
 }

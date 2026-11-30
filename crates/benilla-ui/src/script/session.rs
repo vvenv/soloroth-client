@@ -34,9 +34,6 @@ pub enum SessionRequest {
     /// binding, so ESC reaches it only through `CinematicFrame`'s `OnKeyDown`; playback therefore
     /// waits for the in-game UI.
     StopCinematic,
-    /// Soloroth product verb: end the process and re-exec the same binary with its original
-    /// arguments, so `start-client.sh`'s caller sees a fresh launch. No reference equivalent.
-    RestartGame,
 }
 
 impl super::UiScript {
@@ -210,8 +207,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ("ForceLogout", SessionRequest::ForceLogout),
         ("ReloadUI", SessionRequest::ReloadUi),
         ("StopCinematic", SessionRequest::StopCinematic),
-        // Soloroth product verb: not in the 1.12 reference.
-        ("RestartGame", SessionRequest::RestartGame),
     ] {
         g.set(
             name,
