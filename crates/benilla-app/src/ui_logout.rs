@@ -140,6 +140,8 @@ impl LogoutState {
 #[derive(Resource, Default)]
 pub(crate) struct SessionPosts {
     exit: AtomicBool,
+    /// Set by `RestartGame`: the exit system re-execs the binary instead of a clean exit.
+    restart: AtomicBool,
     stop_cinematic: AtomicBool,
 }
 
@@ -149,7 +151,6 @@ impl SessionPosts {
         self.stop_cinematic.swap(false, Ordering::Relaxed)
     }
 }
-
 /// The session verbs' engine half ([`crate::script_calls::ScriptCallHost`]): each sends its
 /// packet and sets its latch before the verb returns, as the reference's bindings call into
 /// `ClientConnection` inside the call (`0x489390`, `0x4893b0`, `0x48ab40`, `0x48ab50`), and posts
@@ -185,6 +186,11 @@ impl SessionSteps<'_> {
             SessionRequest::ForceQuit => {
                 info!("logout: force quit");
                 self.exit_now();
+            }
+            // Soloroth product: re-exec this binary so the launcher's child gets a fresh start.
+            SessionRequest::RestartGame => {
+                info!("logout: restart game");
+                self.restart_now();
             }
             // `0x5aaff0` is `0x5ab000(0, 1)`: only with a world session (`0x5ab020`), past the
             // pending bail (`0x5ab018`); it stores the quit byte as 0 (`0x5ab053`) and leaves the
@@ -236,6 +242,13 @@ impl SessionSteps<'_> {
         }
     }
 
+    fn restart_now(&self) {
+        if let Some(posts) = &self.posts {
+            posts.restart.store(true, Ordering::Relaxed);
+            posts.exit.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// `0x5ab000(quit, 0)`: silent while a request is pending (`0x5ab01a`), before the quit byte
     /// is stored (`0x5ab053`), so a second ask cannot turn a camp into a quit; then the byte, the
     /// pending byte (`0x5ab05b`) and `CMSG_LOGOUT_REQUEST` (`0x5ab07c`).
@@ -280,6 +293,9 @@ fn exit_on_logout_complete(
     mut exit: MessageWriter<AppExit>,
 ) {
     if posts.exit.swap(false, Ordering::Relaxed) {
+        if posts.restart.swap(false, Ordering::Relaxed) {
+            do_restart();
+        }
         exit.write(AppExit::Success);
     }
     if logged_out.read().count() == 0 {
@@ -293,6 +309,30 @@ fn exit_on_logout_complete(
         info!("logout: world session ended — exiting");
         exit.write(AppExit::Success);
     }
+}
+
+/// Re-exec this binary with its original arguments. Called on the exit frame when the restart
+/// flag is set; the `AppExit` posted alongside it then ends the Bevy loop, so the process image
+/// replacement happens before Bevy's teardown would otherwise run.
+///
+/// On Unix, `exec` replaces the process image in-place, keeping the same PID. `start-client.sh`'s
+/// outer caller (the launcher) therefore sees a new game session without spawning a child process.
+/// The `exec` call does not return on success; on failure (should not happen with a valid exe
+/// path) the process continues to its normal `AppExit` teardown.
+pub(crate) fn do_restart() {
+    use std::os::unix::process::CommandExt;
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            error!("restart: could not resolve current_exe — {e}");
+            return;
+        }
+    };
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    info!("restart: exec {:?} {:?}", exe, args);
+    // `exec` only returns if it fails.
+    let err = std::process::Command::new(&exe).args(&args).exec();
+    error!("restart: exec failed — {err}");
 }
 
 pub struct UiLogoutPlugin;

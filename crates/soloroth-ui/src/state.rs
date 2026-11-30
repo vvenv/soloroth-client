@@ -708,6 +708,7 @@ pub mod id {
     pub const ESC_KEYBIND: HitId = HitId(3);
     pub const ESC_LOGOUT: HitId = HitId(4);
     pub const ESC_QUIT: HitId = HitId(5);
+    pub const ESC_RESTART: HitId = HitId(6);
     pub const TOGGLE_BAGS: HitId = HitId(10);
     pub const TOGGLE_SPELLBOOK: HitId = HitId(11);
     pub const TOGGLE_CHARACTER: HitId = HitId(12);

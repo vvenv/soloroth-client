@@ -1773,11 +1773,12 @@ fn paint_esc(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
         (id::ESC_KEYBIND, "按键"),
         (id::ESC_LOGOUT, "返回角色"),
         (id::ESC_QUIT, "退出"),
+        (id::ESC_RESTART, "重开游戏"),
         (id::ESC_RESUME, "继续"),
     ];
     // pfUI GameMenu: even rung spacing, gap before resume.
     for (i, (hid, label)) in items.iter().enumerate() {
-        let extra = if i >= 3 { 10.0 } else { 0.0 };
+        let extra = if i >= 4 { 10.0 } else { 0.0 };
         let br = Rect::new(
             r.x + 24.0,
             r.y + 48.0 + i as f32 * 28.0 + extra,

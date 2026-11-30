@@ -31,6 +31,8 @@ pub enum Action {
     OpenKeybind,
     Logout,
     Quit,
+    /// Soloroth: re-exec the client binary — no reference equivalent.
+    Restart,
     ClosePanel,
     /// Close one NPC / profession window on the wire (`loot` / `merchant` / `trainer` /
     /// `gossip` / `bank` / `craft`) — not just the paint flag.
@@ -644,6 +646,10 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id::ESC_LOGOUT => Action::Logout,
         id::ESC_QUIT => Action::Quit,
+        id::ESC_RESTART => {
+            state.esc_open = false;
+            Action::Restart
+        }
         id::TOGGLE_BAGS => {
             state.bags_open = !state.bags_open;
             Action::ToggleBags

@@ -74,6 +74,10 @@ pub(super) fn apply(
 ) -> bool {
     match action {
         Action::Quit | Action::GlueBack => return true,
+        Action::Restart => {
+            crate::ui_logout::do_restart();
+            return true;
+        }
         Action::Logout => {
             if let Some(c) = commands {
                 let _ = c.0.send(ClientCommand::Logout);
