@@ -815,6 +815,9 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             let on = !state.dungeon_open;
             state.close_all_panels();
             state.dungeon_open = on;
+            if on && snap.dungeon.active {
+                state.dungeon_map_tab = true;
+            }
             state.list_offset = 0;
             Action::OpenDungeon
         }
