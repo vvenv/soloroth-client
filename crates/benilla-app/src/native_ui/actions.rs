@@ -781,11 +781,30 @@ pub(super) fn apply(
                 let Some(svc) = trainer.services.get(i as usize) else {
                     return false;
                 };
-                let _ = c.0.send(ClientCommand::TrainerBuySpell {
-                    trainer: guid,
-                    spell_id: svc.spell,
-                });
-                log.push(format!("学习技能 #{}", svc.spell));
+                use benilla_protocol::messages::trainer_spell_state;
+                // Wire colour as sent: only GREEN is learnable now. RED / GRAY → red HUD tip,
+                // no buy (stock still sends; product UI refuses locally so the player sees why).
+                if svc.state != trainer_spell_state::GREEN {
+                    let reason = if svc.state == trainer_spell_state::GRAY {
+                        "已学会"
+                    } else {
+                        "不可学"
+                    };
+                    let name = frame_snap
+                        .and_then(|s| s.trainer.get(i as usize))
+                        .map(|r| r.name.as_str())
+                        .filter(|n| !n.is_empty());
+                    log.push(match name {
+                        Some(n) => format!("|cffff2020{reason}：{n}|r"),
+                        None => format!("|cffff2020{reason} #{}|r", svc.spell),
+                    });
+                } else {
+                    let _ = c.0.send(ClientCommand::TrainerBuySpell {
+                        trainer: guid,
+                        spell_id: svc.spell,
+                    });
+                    log.push(format!("学习技能 #{}", svc.spell));
+                }
             }
         }
         Action::Gossip(i) => {
