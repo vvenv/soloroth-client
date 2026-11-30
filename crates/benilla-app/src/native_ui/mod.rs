@@ -2023,7 +2023,7 @@ fn world_unit_tooltip(
         }
     };
     lines.push(detail);
-    // 【可剥皮】line at the bottom when the unit carries `UNIT_FLAG_SKINNABLE` (creature corpse
+    // 可剥皮 line at the bottom when the unit carries `UNIT_FLAG_SKINNABLE` (creature corpse
     // ready to skin): colour by the player's skinning skill vs the creature's required skill —
     // same ramp as herb / ore nodes (`skill_ramp_tip_prefix`). Red when the spell is unknown.
     if store.0.unit_flags() & UNIT_FLAG_SKINNABLE != 0 && !is_player {
