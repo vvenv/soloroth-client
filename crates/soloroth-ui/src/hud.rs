@@ -1,5 +1,6 @@
 //! Core HUD: unit frames, action bar, xp/cast, bags, message log, minimap chrome.
 
+use crate::panels::wrap_tip_line;
 use crate::quad::{Align, Frame, HitId, Rect};
 use crate::snapshot::Snapshot;
 use crate::state::{id, UiState, UnitMenuKind};
@@ -1057,20 +1058,30 @@ fn message_log(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let start = end.saturating_sub(max_lines);
 
     let text_w = (content.w - PAD_X * 2.0 - GUTTER).max(24.0);
-    for (i, line) in snap.log[start..end].iter().enumerate() {
-        frame.label_outlined(
-            Rect::new(
-                content.x + PAD_X,
-                content.y + PAD_Y + i as f32 * LINE_H,
-                text_w,
-                LINE_H,
-            ),
-            Z_LOG + 3,
-            line.text.clone(),
-            FONT,
-            tokens::TEXT,
-            Align::Left,
-        );
+    let mut painted_rows = 0;
+    for line in &snap.log[start..end] {
+        for piece in wrap_tip_line(&line.text, text_w, FONT) {
+            frame.label_outlined(
+                Rect::new(
+                    content.x + PAD_X,
+                    content.y + PAD_Y + painted_rows as f32 * LINE_H,
+                    text_w,
+                    LINE_H,
+                ),
+                Z_LOG + 3,
+                piece,
+                FONT,
+                tokens::TEXT,
+                Align::Left,
+            );
+            painted_rows += 1;
+            if painted_rows >= max_lines {
+                break;
+            }
+        }
+        if painted_rows >= max_lines {
+            break;
+        }
     }
 
     let hovering = matches!(

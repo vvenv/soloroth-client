@@ -383,7 +383,7 @@ fn clip_line(s: &str, max_w: f32, size: f32) -> String {
     }
 }
 
-fn wrap_tip_line(s: &str, max_w: f32, size: f32) -> Vec<String> {
+pub(crate) fn wrap_tip_line(s: &str, max_w: f32, size: f32) -> Vec<String> {
     wrap_by_width(s, max_w, size, tip_char_width, false)
 }
 
