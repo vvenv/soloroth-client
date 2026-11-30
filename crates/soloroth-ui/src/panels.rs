@@ -43,7 +43,16 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         paint_keybinds(frame, state, snap);
     }
     if state.loot_open {
-        item_list(frame, state, snap, "loot", "拾取", &snap.loot, id::LOOT_BASE, None);
+        item_list(
+            frame,
+            state,
+            snap,
+            "loot",
+            "拾取",
+            &snap.loot,
+            id::LOOT_BASE,
+            None,
+        );
     }
     if state.merchant_open {
         item_list(
@@ -149,11 +158,7 @@ fn layout_tip_rows(tip: &str, font: f32, pad_x: f32) -> Option<(f32, f32, Vec<Ti
             continue;
         }
         let (plain, coded) = tip_line_style(line);
-        let color = coded.unwrap_or(if i == 0 {
-            tokens::HOVER
-        } else {
-            tokens::TEXT
-        });
+        let color = coded.unwrap_or(if i == 0 { tokens::HOVER } else { tokens::TEXT });
         pending.push(TipRow::Text(plain, color));
     }
 
@@ -241,9 +246,7 @@ fn paint_hover_tooltip(
             x = (hr.x - w).max(8.0);
         }
         if y < 8.0 {
-            y = (hr.bottom() + ANCHOR_GAP)
-                .min(screen_h - h - 8.0)
-                .max(8.0);
+            y = (hr.bottom() + ANCHOR_GAP).min(screen_h - h - 8.0).max(8.0);
         }
         (x.max(8.0), y)
     } else if let Some((px, py)) = pointer {
@@ -344,13 +347,13 @@ fn tip_line_style(line: &str) -> (String, Option<[f32; 4]>) {
     (line.to_string(), None)
 }
 
-/// Approximate advance: CJK a bit over em (outline + real glyph), ASCII ≈ 0.55 em.
+/// Approximate advance: CJK ≈ em (real glyph), ASCII ≈ 0.55 em.
 /// Bias wide so we wrap / grow the plate before the host clips mid-glyph.
 fn tip_char_width(c: char, size: f32) -> f32 {
     if c.is_ascii() {
         size * 0.55
     } else {
-        size * 1.12
+        size * 1.02
     }
 }
 
@@ -487,7 +490,12 @@ mod tip_tests {
         assert_eq!(plain, "银叶草");
         assert_eq!(
             color,
-            Some([0xb0 as f32 / 255.0, 0xb0 as f32 / 255.0, 0xb0 as f32 / 255.0, 1.0])
+            Some([
+                0xb0 as f32 / 255.0,
+                0xb0 as f32 / 255.0,
+                0xb0 as f32 / 255.0,
+                1.0
+            ])
         );
 
         let (plain, color) = tip_line_style("拾取后绑定");
@@ -536,7 +544,9 @@ mod tip_tests {
             "must not orphan the price clause mid-phrase: {rows:?}"
         );
         assert_eq!(rows.join(""), s);
-        assert!(rows.iter().all(|r| plain_text_width(r, 13.0) <= max_w + 0.05));
+        assert!(rows
+            .iter()
+            .all(|r| plain_text_width(r, 13.0) <= max_w + 0.05));
     }
 
     #[test]
@@ -555,7 +565,9 @@ mod tip_tests {
             "expected |hr → Rule, got {rows:?}"
         );
         assert!(
-            !rows.iter().any(|r| matches!(r, TipRow::Text(t, _) if t == "|hr")),
+            !rows
+                .iter()
+                .any(|r| matches!(r, TipRow::Text(t, _) if t == "|hr")),
             "|hr must not paint as literal text: {rows:?}"
         );
     }
@@ -595,9 +607,16 @@ mod tip_tests {
         // ~12 CJK → ~144+pad, between MIN and MAX so width tracks content.
         let mid = "精良之剑 · 双手剑";
         let mid_natural = tip_text_width(mid, 12.0) + PAD * 2.0;
-        assert!(mid_natural > TIP_MIN_W && mid_natural < TIP_MAX_W, "{mid_natural}");
+        assert!(
+            mid_natural > TIP_MIN_W && mid_natural < TIP_MAX_W,
+            "{mid_natural}"
+        );
         let (mid_w, _, mid_rows) = layout_tip_rows(mid, 12.0, PAD).unwrap();
-        assert_eq!(mid_rows.len(), 1, "medium tip must stay one row: {mid_rows:?}");
+        assert_eq!(
+            mid_rows.len(),
+            1,
+            "medium tip must stay one row: {mid_rows:?}"
+        );
         assert!(
             (mid_w - mid_natural).abs() < 0.5,
             "medium tip should track content ({mid_natural}), got {mid_w}"
@@ -716,7 +735,7 @@ fn paint_bank(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                     uv: Some(tokens::ICON_CROP),
                     text: None,
                     corners: None,
-                    });
+                });
             }
             if slot_s.count > 1 {
                 // Bottom-right inside the icon, same as backpack slots.
@@ -770,11 +789,26 @@ fn paint_craft(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     };
     // Height from page size — face stack + bottom PAD (no trailing row gap).
     let h = LIST_TOP + crate::chrome::list_row::stack_h(VIS) + crate::chrome::PAD;
-    let r = panel_shell_size(frame, state, snap, "craft", &title, crate::chrome::width::L, h);
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        "craft",
+        &title,
+        crate::chrome::width::L,
+        h,
+    );
     // ☐材料齐备 left of ‹ › (title strip).
     paint_craft_have_mats(frame, state, r);
     // Own hit ids — must not share LIST_PREV/NEXT with an open spellbook.
-    crate::chrome::paint_title_pager_ids(frame, state, r, state.panel_paint_z + 3, id::CRAFT_PREV, id::CRAFT_NEXT);
+    crate::chrome::paint_title_pager_ids(
+        frame,
+        state,
+        r,
+        state.panel_paint_z + 3,
+        id::CRAFT_PREV,
+        id::CRAFT_NEXT,
+    );
 
     let view = crate::input::craft_view_indices(&snap.craft, state.craft_have_mats);
     let total = view.len();
@@ -843,7 +877,12 @@ fn paint_craft_have_mats(frame: &mut Frame, state: &UiState, panel: Rect) {
         }
     }
     frame.label(
-        Rect::new(box_r.right() + 6.0, rect.y, rect.right() - box_r.right() - 6.0, rect.h),
+        Rect::new(
+            box_r.right() + 6.0,
+            rect.y,
+            rect.right() - box_r.right() - 6.0,
+            rect.h,
+        ),
         state.panel_paint_z + 5,
         "材料齐备",
         12.0,
@@ -892,7 +931,12 @@ fn paint_trainer_only_learnable(frame: &mut Frame, state: &UiState, panel: Rect)
         }
     }
     frame.label(
-        Rect::new(box_r.right() + 6.0, rect.y, rect.right() - box_r.right() - 6.0, rect.h),
+        Rect::new(
+            box_r.right() + 6.0,
+            rect.y,
+            rect.right() - box_r.right() - 6.0,
+            rect.h,
+        ),
         state.panel_paint_z + 5,
         "只显示可学",
         12.0,
@@ -940,12 +984,7 @@ fn paint_craft_row(
     let x_up = x_craft - GAP - STEP_W;
     let x_qty = x_up - GAP - QTY_W;
     let x_down = x_qty - GAP - STEP_W;
-    let icon_r = Rect::new(
-        rr.x + ICON_PAD,
-        rr.y + (rr.h - ICON) * 0.5,
-        ICON,
-        ICON,
-    );
+    let icon_r = Rect::new(rr.x + ICON_PAD, rr.y + (rr.h - ICON) * 0.5, ICON, ICON);
     let text_x = icon_r.right() + TEXT_GAP;
     let text_w = (x_down - text_x - 6.0).max(40.0);
     let row_hov = state.hover == Some(row_hid);
@@ -974,7 +1013,7 @@ fn paint_craft_row(
             uv: Some(tokens::ICON_CROP),
             text: None,
             corners: None,
-            });
+        });
     }
     // Stock colours the name by skill-up band even when mats are short.
     let mut name_color = tokens::craft_difficulty(row.difficulty);
@@ -1180,12 +1219,8 @@ fn paperdoll_model_rect(
     if key == "character" && !state.character_open {
         return None;
     }
-    let (x, y, w, h) = crate::chrome::centered_seat(
-        snap,
-        CHARACTER_PANEL_W,
-        CHARACTER_PANEL_H,
-        0.28,
-    );
+    let (x, y, w, h) =
+        crate::chrome::centered_seat(snap, CHARACTER_PANEL_W, CHARACTER_PANEL_H, 0.28);
     let r = crate::chrome::panel_rect(state, snap, key, x, y, w, h);
     Some(paperdoll_well_in(r, with_stats))
 }
@@ -1202,11 +1237,7 @@ fn paperdoll_well_in(panel: Rect, with_stats: bool) -> Rect {
     let well_h = rows * slot_sz + (rows - 1.0) * gap;
     let well_y = panel.y + crate::chrome::TITLE_H + crate::chrome::PAD;
     // left slots | well | right slots [| stats] — centred as a group inside the panel.
-    let stats_extra = if with_stats {
-        12.0 + CHAR_STATS_W
-    } else {
-        0.0
-    };
+    let stats_extra = if with_stats { 12.0 + CHAR_STATS_W } else { 0.0 };
     let group_w = slot_sz + 10.0 + well_w + 10.0 + slot_sz + stats_extra;
     let group_x = panel.x + (panel.w - group_w) * 0.5;
     let well_x = group_x + slot_sz + 10.0;
@@ -1467,7 +1498,7 @@ fn paint_equip_slot(
         uv: crop,
         text: None,
         corners: None,
-        });
+    });
     frame.hits.push(crate::quad::Hit {
         id: hid,
         rect: sr,
@@ -1490,11 +1521,20 @@ fn paint_skills(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const ROW_GAP: f32 = 8.0;
     // Options body_h (玩法 + 音量 rows), re-derived here so the floor matches
     // paint_options without sharing its consts.
-    const OPT_BODY_H: f32 = 18.0 + 3.0 * 36.0 + 2.0 * 6.0 + 14.0 + 18.0 + 3.0 * 36.0 + 2.0 * 6.0 + 16.0;
+    const OPT_BODY_H: f32 =
+        18.0 + 3.0 * 36.0 + 2.0 * 6.0 + 14.0 + 18.0 + 3.0 * 36.0 + 2.0 * 6.0 + 16.0;
     const FLOOR_H: f32 = crate::chrome::TITLE_H + crate::chrome::BAND_GAP + OPT_BODY_H;
 
     if snap.skills.is_empty() {
-        let r = panel_shell_size(frame, state, snap, "skills", "技能", crate::chrome::width::L, FLOOR_H);
+        let r = panel_shell_size(
+            frame,
+            state,
+            snap,
+            "skills",
+            "技能",
+            crate::chrome::width::L,
+            FLOOR_H,
+        );
         let cx0 = crate::chrome::content_x(r);
         let cw = crate::chrome::content_w(r);
         let list_y0 = r.y + crate::chrome::TITLE_H + crate::chrome::BAND_GAP;
@@ -1566,7 +1606,15 @@ fn paint_skills(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // aligned to 系统偏好.
     let body_h = max_col_rows as f32 * ROW_H + crate::chrome::PAD;
     let panel_h = (crate::chrome::TITLE_H + crate::chrome::BAND_GAP + body_h).max(FLOOR_H);
-    let r = panel_shell_size(frame, state, snap, "skills", "技能", crate::chrome::width::L, panel_h);
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        "skills",
+        "技能",
+        crate::chrome::width::L,
+        panel_h,
+    );
     let cx0 = crate::chrome::content_x(r);
     let cw = crate::chrome::content_w(r);
     let col_w = (cw - COL_GAP) / COLS as f32;
@@ -1605,7 +1653,12 @@ fn paint_skills(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 Align::Left,
             );
             let br = Rect::new(bar_x, y + 4.0, bar_w, 10.0);
-            frame.bar(br, state.panel_paint_z + 4, frac.clamp(0.0, 1.0), tokens::XP);
+            frame.bar(
+                br,
+                state.panel_paint_z + 4,
+                frac.clamp(0.0, 1.0),
+                tokens::XP,
+            );
             frame.label(
                 Rect::new(val_x, y, VAL_W, 18.0),
                 state.panel_paint_z + 4,
@@ -1679,10 +1732,7 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const TAB_TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
     // Title + tabs above the canvas, plus bottom PAD (no tool row).
     // Header→tabs and tabs→canvas both use PAD, same as the side / bottom inset.
-    const CHROME_H: f32 = crate::chrome::TITLE_H
-        + crate::chrome::PAD
-        + TAB_H
-        + crate::chrome::PAD;
+    const CHROME_H: f32 = crate::chrome::TITLE_H + crate::chrome::PAD + TAB_H + crate::chrome::PAD;
     const CANVAS_PAD: f32 = 24.0;
     let pitch = CELL + GAP;
     let grid_w = COLS as f32 * CELL + (COLS - 1) as f32 * GAP;
@@ -1716,7 +1766,9 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         return;
     }
 
-    let tab = state.talent_tab.min(snap.talent_tabs.len().saturating_sub(1));
+    let tab = state
+        .talent_tab
+        .min(snap.talent_tabs.len().saturating_sub(1));
     let n_tabs = snap.talent_tabs.len().max(1);
     let tab_gap = 6.0;
     let tab_w = ((cw - tab_gap * (n_tabs - 1) as f32) / n_tabs as f32)
@@ -1748,7 +1800,7 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 uv: Some(tokens::ICON_CROP),
                 text: None,
                 corners: None,
-                });
+            });
         }
         let text_x = icon_r.right() + TAB_TEXT_GAP;
         frame.label(
@@ -1773,7 +1825,12 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         cw,
         (r.bottom() - crate::chrome::PAD - canvas_y).max(40.0),
     );
-    frame.border_box(canvas, state.panel_paint_z + 6, tokens::SLOT, tokens::BORDER);
+    frame.border_box(
+        canvas,
+        state.panel_paint_z + 6,
+        tokens::SLOT,
+        tokens::BORDER,
+    );
     // Own the wheel even over empty canvas / dim nodes.
     frame.hits.push(crate::quad::Hit {
         id: id::TALENT_CANVAS,
@@ -1883,7 +1940,7 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 uv: Some(tokens::ICON_CROP),
                 text: None,
                 corners: None,
-                });
+            });
         }
         frame.label(
             Rect::new(nr.x, nr.bottom() - 12.0, nr.w - 2.0, 11.0),
@@ -1904,9 +1961,9 @@ fn paint_talents(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let hovering = matches!(
         state.hover,
         Some(id::TALENT_CANVAS) | Some(id::TALENT_SCROLL_UP) | Some(id::TALENT_SCROLL_DOWN)
-    ) || state.hover.is_some_and(|h| {
-        (id::TALENT_NODE_BASE.0..id::TALENT_NODE_BASE.0 + 64).contains(&h.0)
-    });
+    ) || state
+        .hover
+        .is_some_and(|h| (id::TALENT_NODE_BASE.0..id::TALENT_NODE_BASE.0 + 64).contains(&h.0));
     if hovering && max_scroll > 0.5 {
         let aw = 14.0;
         let ah = 14.0;
@@ -1946,7 +2003,15 @@ fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let content_w = crate::chrome::width::MAP - P * 2.0;
     let body_h = content_w * MAP_DETAIL_H / MAP_DETAIL_W;
     let h = crate::chrome::TITLE_H + P + body_h + P;
-    let r = panel_shell_size(frame, state, snap, "map", "地图", crate::chrome::width::MAP, h);
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        "map",
+        "地图",
+        crate::chrome::width::MAP,
+        h,
+    );
 
     // Body band: PAD gap under the title, PAD gap to the bottom edge.
     let top = r.y + crate::chrome::TITLE_H + P;
@@ -1954,7 +2019,12 @@ fn paint_map(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let canvas = map_fit_detail(avail);
     state.map_canvas_rect = Some(canvas);
 
-    frame.border_box(canvas, state.panel_paint_z + 3, tokens::SLOT, tokens::BORDER);
+    frame.border_box(
+        canvas,
+        state.panel_paint_z + 3,
+        tokens::SLOT,
+        tokens::BORDER,
+    );
     if state.map_world {
         paint_map_world_sheet(frame, state, snap, canvas);
     } else {
@@ -2056,7 +2126,7 @@ fn paint_map_tiles(frame: &mut Frame, canvas: Rect, file: &str, z: u32) {
             uv,
             text: None,
             corners: None,
-            });
+        });
     }
 }
 
@@ -2142,7 +2212,7 @@ fn paint_map_overlays(
                     uv,
                     text: None,
                     corners: None,
-                    });
+                });
             }
         }
     }
@@ -2193,12 +2263,7 @@ fn paint_map_landmarks(
         let cell = lm.icon.min(63);
         let col = (cell % 8) as f32;
         let row = (cell / 8) as f32;
-        let uv = [
-            col / 8.0,
-            (col + 1.0) / 8.0,
-            row / 8.0,
-            (row + 1.0) / 8.0,
-        ];
+        let uv = [col / 8.0, (col + 1.0) / 8.0, row / 8.0, (row + 1.0) / 8.0];
         frame.quads.push(crate::quad::Quad {
             rect: Rect::new(cx - icon_s * 0.5, cy - icon_s * 0.5, icon_s, icon_s),
             z: z + 7,
@@ -2207,7 +2272,7 @@ fn paint_map_landmarks(
             uv: Some(uv),
             text: None,
             corners: None,
-            });
+        });
     }
 }
 
@@ -2227,7 +2292,7 @@ fn paint_map_corpse(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
         uv: Some(UV),
         text: None,
         corners: None,
-        });
+    });
 }
 
 /// Guard-directions flag (`SMSG_GOSSIP_POI`): POIIcons red-flag cell (6 in 5875-era rows).
@@ -2247,7 +2312,7 @@ fn paint_map_poi(frame: &mut Frame, canvas: Rect, u: f32, v: f32, z: u32) {
         uv: Some(UV),
         text: None,
         corners: None,
-        });
+    });
 }
 
 /// Zone/continent UV of the live guard-directions flag, only when its map matches the viewed
@@ -2311,7 +2376,10 @@ fn paint_map_player_arrow(frame: &mut Frame, canvas: Rect, u: f32, v: f32, facin
     // toward facing, so the art's top edge must land at `center + tip_dir * 0.5`. Negating `sy`
     // here is what does that — forgetting it flips the arrow to face backward.
     let local = |sx: f32, sy: f32| -> (f32, f32) {
-        (cx + perp.0 * sx - tip_dir.0 * sy, cy + perp.1 * sx - tip_dir.1 * sy)
+        (
+            cx + perp.0 * sx - tip_dir.0 * sy,
+            cy + perp.1 * sx - tip_dir.1 * sy,
+        )
     };
     // Art corners in TL, TR, BR, BL order; `sy = -0.5` is the tip edge.
     let corners = [
@@ -2355,7 +2423,7 @@ fn paint_map_hover_fusion(frame: &mut Frame, state: &UiState, snap: &Snapshot, c
                 uv: Some([0.0, hl.tex_pct.0, 0.0, hl.tex_pct.1]),
                 text: None,
                 corners: None,
-                });
+            });
         }
     }
     // WorldMapTextFont: cream + thick outline, seated near the top of the detail frame.
@@ -2489,7 +2557,6 @@ fn next_pow2_i64(n: i64) -> i64 {
     p
 }
 
-
 fn paint_map_menu(frame: &mut Frame, state: &UiState, menu: &crate::state::MapMenu) {
     if menu.uv.is_none() {
         return;
@@ -2511,20 +2578,26 @@ fn paint_map_menu(frame: &mut Frame, state: &UiState, menu: &crate::state::MapMe
     let z = crate::state::Z_POPUP;
     frame.backdrop(box_r.inset(1.0), z, tokens::PANEL, tokens::BORDER, 1.0);
     for (i, (hid, label)) in rows.iter().enumerate() {
-        let rr = Rect::new(
-            x + PAD,
-            y + PAD + i as f32 * ROW_H,
-            W - PAD * 2.0,
-            ROW_H,
-        );
+        let rr = Rect::new(x + PAD, y + PAD + i as f32 * ROW_H, W - PAD * 2.0, ROW_H);
         let hov = state.hover == Some(*hid);
         frame.border_box(
             rr,
             z + 1,
-            if hov { [0.2, 0.25, 0.2, 1.0] } else { tokens::SLOT },
+            if hov {
+                [0.2, 0.25, 0.2, 1.0]
+            } else {
+                tokens::SLOT
+            },
             if hov { tokens::HOVER } else { tokens::BORDER },
         );
-        frame.label(rr, z + 2, (*label).to_string(), 12.0, tokens::TEXT, Align::Center);
+        frame.label(
+            rr,
+            z + 2,
+            (*label).to_string(),
+            12.0,
+            tokens::TEXT,
+            Align::Center,
+        );
         frame.hits.push(crate::quad::Hit {
             id: *hid,
             rect: rr,
@@ -2542,10 +2615,7 @@ fn map_art(state: &UiState, snap: &Snapshot) -> (String, (f32, f32, f32, f32)) {
             return (z.map_file.clone(), z.loc_rect);
         }
     }
-    (
-        snap.map_continent_file.clone(),
-        snap.map_continent_rect,
-    )
+    (snap.map_continent_file.clone(), snap.map_continent_rect)
 }
 
 fn player_map_uv(state: &UiState, snap: &Snapshot) -> Option<(f32, f32)> {
@@ -2596,10 +2666,11 @@ fn viewed_continent_map_id(state: &UiState, snap: &Snapshot) -> Option<u32> {
     if let Some(i) = state.map_zone {
         return snap.map_zones.get(i).map(|z| z.map_id);
     }
-    snap.map_zones
-        .first()
-        .map(|z| z.map_id)
-        .or_else(|| snap.map_world_sheets.get(state.map_continent).map(|s| s.map_id))
+    snap.map_zones.first().map(|z| z.map_id).or_else(|| {
+        snap.map_world_sheets
+            .get(state.map_continent)
+            .map(|s| s.map_id)
+    })
 }
 
 /// Player pip on the Azeroth sheet: stock `world_uv` (`0x4a7360` world mode).
@@ -2721,14 +2792,8 @@ fn paint_options(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const ROW_GAP: f32 = 6.0;
     const SEC_GAP: f32 = 14.0;
     const SEC_H: f32 = 18.0;
-    let body_h = SEC_H
-        + 3.0 * ROW_H
-        + 2.0 * ROW_GAP
-        + SEC_GAP
-        + SEC_H
-        + 3.0 * ROW_H
-        + 2.0 * ROW_GAP
-        + 16.0;
+    let body_h =
+        SEC_H + 3.0 * ROW_H + 2.0 * ROW_GAP + SEC_GAP + SEC_H + 3.0 * ROW_H + 2.0 * ROW_GAP + 16.0;
     let r = panel_shell_size(
         frame,
         state,
@@ -3041,7 +3106,12 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let list_y0 = tab_y + tab_h + crate::chrome::PAD;
     if snap.spells.is_empty() {
         frame.label(
-            Rect::new(crate::chrome::content_x(r), list_y0, crate::chrome::content_w(r), 24.0),
+            Rect::new(
+                crate::chrome::content_x(r),
+                list_y0,
+                crate::chrome::content_w(r),
+                24.0,
+            ),
             state.panel_paint_z + 4,
             "（空）".to_string(),
             13.0,
@@ -3076,12 +3146,7 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             tokens::BORDER
         };
         frame.border_box(hr, state.panel_paint_z + 4, tokens::SLOT, border);
-        let icon_r = Rect::new(
-            hr.x + ICON_PAD,
-            hr.y + (hr.h - ICON) * 0.5,
-            ICON,
-            ICON,
-        );
+        let icon_r = Rect::new(hr.x + ICON_PAD, hr.y + (hr.h - ICON) * 0.5, ICON, ICON);
         if let Some(icon) = &row.icon {
             frame.quads.push(crate::quad::Quad {
                 rect: icon_r,
@@ -3091,7 +3156,7 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
                 uv: Some(tokens::ICON_CROP),
                 text: None,
                 corners: None,
-                });
+            });
         }
         // Name only — detail lives in the hover tip.
         let text_x = icon_r.right() + TEXT_GAP;
@@ -3226,7 +3291,15 @@ fn item_list(
     // Title + body faces + bottom. Header→body and body→bottom both use PAD.
     let list_h = crate::chrome::list_row::stack_h(rows_n);
     let h = crate::chrome::TITLE_H + crate::chrome::PAD + list_h + crate::chrome::PAD;
-    let r = panel_shell_size(frame, state, snap, key, title, crate::chrome::width::L, h.max(200.0));
+    let r = panel_shell_size(
+        frame,
+        state,
+        snap,
+        key,
+        title,
+        crate::chrome::width::L,
+        h.max(200.0),
+    );
     list_pager(frame, state, r);
     let list_y0 = r.y + crate::chrome::TITLE_H + crate::chrome::PAD;
     if total == 0 {
@@ -3236,7 +3309,12 @@ fn item_list(
             "没有可学的技能。".to_string()
         };
         frame.label(
-            Rect::new(crate::chrome::content_x(r), list_y0, crate::chrome::content_w(r), 24.0),
+            Rect::new(
+                crate::chrome::content_x(r),
+                list_y0,
+                crate::chrome::content_w(r),
+                24.0,
+            ),
             state.panel_paint_z + 4,
             msg,
             13.0,
@@ -3274,12 +3352,7 @@ fn item_list(
             tokens::BORDER
         };
         frame.border_box(hr, state.panel_paint_z + 4, tokens::SLOT, border);
-        let icon_r = Rect::new(
-            hr.x + ICON_PAD,
-            hr.y + (hr.h - ICON) * 0.5,
-            ICON,
-            ICON,
-        );
+        let icon_r = Rect::new(hr.x + ICON_PAD, hr.y + (hr.h - ICON) * 0.5, ICON, ICON);
         if let Some(icon) = &row.icon {
             frame.quads.push(crate::quad::Quad {
                 rect: icon_r,
@@ -3289,7 +3362,7 @@ fn item_list(
                 uv: Some(tokens::ICON_CROP),
                 text: None,
                 corners: None,
-                });
+            });
         }
         // Digits + 13px coin icons (compact); room for ~4-digit gold.
         let price_w = if row.price > 0 { 88.0 } else { 0.0 };
@@ -3432,7 +3505,11 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         greet_lines.len() as f32 * GREET_LINE + 6.0
     };
     let options_h = if total == 0 { 0.0 } else { n as f32 * ROW_H };
-    let gap = if greet_h > 0.0 && total > 0 { crate::chrome::BAND_GAP } else { 0.0 };
+    let gap = if greet_h > 0.0 && total > 0 {
+        crate::chrome::BAND_GAP
+    } else {
+        0.0
+    };
     // Height follows content — no forced empty plate (spirit healer is one short option).
     let h = crate::chrome::TITLE_H + GREET_TOP + greet_h + gap + options_h + crate::chrome::PAD;
     let r = panel_shell_size(frame, state, snap, "gossip", "对话", panel_w, h);
@@ -3468,12 +3545,7 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         if hover {
             frame.border_box(hr, state.panel_paint_z + 4, tokens::SLOT, tokens::HOVER);
         }
-        let pip = Rect::new(
-            hr.x + 4.0,
-            hr.y + (hr.h - ICON) * 0.5,
-            ICON,
-            ICON,
-        );
+        let pip = Rect::new(hr.x + 4.0, hr.y + (hr.h - ICON) * 0.5, ICON, ICON);
         frame.quads.push(crate::quad::Quad {
             rect: pip,
             z: state.panel_paint_z + 6,
@@ -3483,8 +3555,13 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             uv: Some([0.0, 1.0, 0.0, 1.0]),
             text: None,
             corners: None,
-            });
-        let label_r = Rect::new(pip.right() + 8.0, hr.y, hr.right() - pip.right() - 12.0, hr.h);
+        });
+        let label_r = Rect::new(
+            pip.right() + 8.0,
+            hr.y,
+            hr.right() - pip.right() - 12.0,
+            hr.h,
+        );
         frame.label_outlined(
             label_r,
             state.panel_paint_z + 7,

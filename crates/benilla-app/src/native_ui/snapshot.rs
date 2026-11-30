@@ -160,7 +160,7 @@ pub(super) fn build(
             .0
             .iter()
             .cloned()
-            .map(|text| LogLine { text })
+            .map(|text| LogLine { text, wrap_rows: 1 })
             .collect(),
         options: options_snap(src),
         farm: farm_snap(src),

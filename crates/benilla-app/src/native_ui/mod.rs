@@ -62,7 +62,7 @@ use crate::ui_bank::BankOpen;
 use crate::ui_merchant::MerchantOpen;
 use crate::ui_pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
 use crate::ui_script::{NativeUiHits, PlayerUiClickConsumed, PlayerUiHover, UiKeyboardCapture};
-use crate::ui_text::{layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
+use crate::ui_text::{layout_text_quads, measure_wrapped_rows, FontSpec, Justify, TextSeat, UiFontAtlas};
 use crate::ui_trainer::TrainerOpen;
 
 use snapshot::SnapSources;
@@ -1621,6 +1621,38 @@ fn native_paint(
     }
 
     snapshot::sync_aura_spell_ids(&mut out.aura_ids.0, &snap);
+
+    // Measure each message-log line with the real text engine so soloroth-ui stacks the right
+    // number of rows. Width mirrors `hud::message_log` (outer 320, UF_BORDER inset, PAD_X×2,
+    // GUTTER). FONT matches the HUD's 11.0.
+    {
+        let (w, _h) = soloroth_ui::hud::message_log_outer();
+        let edge = soloroth_ui::hud::corner_outer_pad();
+        let _ = edge;
+        let content_w = w - soloroth_ui::tokens::UF_BORDER * 2.0;
+        let text_w = (content_w - 8.0 * 2.0 - 16.0).max(24.0);
+        if let Some(atlas) = atlas.as_ref() {
+            let mut engine = atlas.lock();
+            let ui_font_override = crate::run_mode::ui_font_override();
+            let ui_font_path: Option<&str> = ui_font_override.as_deref();
+            for line in &mut snap.log {
+                let spec = FontSpec {
+                    path: ui_font_path,
+                    height: Some(11.0),
+                    outline: Outline::Normal,
+                    monochrome: false,
+                    spacing: 0.0,
+                    shadow_x: 0.0,
+                    alpha_gradient: None,
+                    non_space_wrap: false,
+                    max_lines: 0,
+                };
+                line.wrap_rows = measure_wrapped_rows(&mut engine, &line.text, text_w, spec)
+                    .max(1) as usize;
+            }
+        }
+    }
+
     out.frame_snap.0 = snap.clone();
 
     let frame = paint(mode, &mut state.0, &snap);
@@ -1722,7 +1754,11 @@ fn native_paint(
                         Align::Center => JustifyH::Center,
                         Align::Right => JustifyH::Right,
                     },
-                    v: JustifyV::Middle,
+                    v: if run.top_align {
+                        JustifyV::Top
+                    } else {
+                        JustifyV::Middle
+                    },
                 },
                 z_of(q.z + 1, true),
                 FontSpec {
@@ -3444,8 +3480,20 @@ fn message_log_item_tip(
     if py < content.y + PAD_Y || py > content.bottom() - PAD_Y {
         return None;
     }
+    // Map the pointer's device-row back to a log line: a line that wrapped into N rows owns N
+    // consecutive bands of LINE_H.
     let row = ((py - content.y - PAD_Y) / LINE_H).floor() as usize;
-    let line = snap.log.get(start + row)?;
+    let mut acc = 0usize;
+    let mut picked = None;
+    for (i, line) in snap.log[start..end].iter().enumerate() {
+        let rows = line.wrap_rows.max(1);
+        if row >= acc && row < acc + rows {
+            picked = Some(i);
+            break;
+        }
+        acc += rows;
+    }
+    let line = &snap.log[start + picked?];
     let (entry, enchant, prop, _suffix) = parse_item_hyperlink(&line.text)?;
     // Approximate: tip when pointer is in the text band (full line is fine for one-link loot).
     let text_w = (content.w - PAD_X * 2.0 - GUTTER).max(24.0);

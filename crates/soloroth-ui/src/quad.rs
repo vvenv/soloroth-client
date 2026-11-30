@@ -84,6 +84,9 @@ pub struct TextRun {
     pub align: Align,
     /// pfUI unit/default OUTLINE.
     pub outline: bool,
+    /// Top-align the block in `rect` instead of the default vertical center. Tall log rects
+    /// wrap into N rows; the first row must sit on the rect's top, not be vertically centered.
+    pub top_align: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +243,7 @@ impl Frame {
         color: [f32; 4],
         align: Align,
     ) {
-        self.label_ex(rect, z, text, size, color, align, false);
+        self.label_ex(rect, z, text, size, color, align, false, false);
     }
 
     pub fn label_outlined(
@@ -252,7 +255,21 @@ impl Frame {
         color: [f32; 4],
         align: Align,
     ) {
-        self.label_ex(rect, z, text, size, color, align, true);
+        self.label_ex(rect, z, text, size, color, align, true, false);
+    }
+
+    /// Like [`Self::label_outlined`]; the block is top-aligned in `rect` so a tall rect holding
+    /// N wrapped rows seats row 0 at the top instead of vertically centering the whole block.
+    pub fn label_outlined_top(
+        &mut self,
+        rect: Rect,
+        z: u32,
+        text: impl Into<String>,
+        size: f32,
+        color: [f32; 4],
+        align: Align,
+    ) {
+        self.label_ex(rect, z, text, size, color, align, true, true);
     }
 
     fn label_ex(
@@ -264,6 +281,7 @@ impl Frame {
         color: [f32; 4],
         align: Align,
         outline: bool,
+        top_align: bool,
     ) {
         self.quads.push(Quad {
             rect,
@@ -277,6 +295,7 @@ impl Frame {
                 color,
                 align,
                 outline,
+                top_align,
             }),
             corners: None,
         });

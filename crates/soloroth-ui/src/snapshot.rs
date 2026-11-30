@@ -124,6 +124,9 @@ pub struct BagFaceSnap {
 #[derive(Clone, Debug)]
 pub struct LogLine {
     pub text: String,
+    /// Rows this text wraps into at the log's text width, measured by the host's real
+    /// text engine. 1 = single row; the HUD paints `wrap_rows` stacked rects.
+    pub wrap_rows: usize,
 }
 
 /// Loot / merchant / spellbook row.

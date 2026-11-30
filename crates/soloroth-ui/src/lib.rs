@@ -1831,6 +1831,7 @@ mod tests {
         snap.log = (0..40)
             .map(|i| LogLine {
                 text: format!("line {i}"),
+                wrap_rows: 1,
             })
             .collect();
         let mut state = UiState::default();
