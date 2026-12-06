@@ -9,7 +9,7 @@ pub const ACH_CATS: &[AchCat] = &[
     AchCat { id: 0, zh: "总览" },
     AchCat { id: 1, zh: "综合" },
     AchCat { id: 3, zh: "探索" },
-    AchCat { id: 4, zh: "地下城与副本" },
+    AchCat { id: 4, zh: "副本" },
     AchCat { id: 5, zh: "轶事" },
     AchCat { id: 6, zh: "旅程" },
 ];
