@@ -315,7 +315,8 @@ pub const GM_BTNS: &[GmBtn] = &[
     GmBtn { zh: "满技能", cmd: ".maxskill" },
     GmBtn { zh: "本职法术", cmd: ".learn all_myspells" },
     GmBtn { zh: "本职天赋", cmd: ".learn all_mytalents" },
-    GmBtn { zh: "配方", cmd: ".learn all_recipes" },
+    // `.learn all_recipes` 必须带职业名，空参只回一句语法错误；按钮要的是全部专业配方。
+    GmBtn { zh: "配方", cmd: ".learn all_crafts" },
     GmBtn { zh: "移速 1x", cmd: ".modify speed 1" },
     GmBtn { zh: "移速 2x", cmd: ".modify speed 2" },
     GmBtn { zh: "移速 4x", cmd: ".modify speed 4" },
