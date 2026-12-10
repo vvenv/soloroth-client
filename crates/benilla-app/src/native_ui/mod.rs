@@ -1861,14 +1861,17 @@ fn native_paint(
 }
 
 /// Minimap blip names under the cursor (probe `0x4eb0c0` content) into `snap.tooltip`.
-/// Skips when a UI hit owns the pointer or an item tip already filled the plate.
+/// Skips when a UI hit owns the pointer or an item tip already filled the plate. The minimap
+/// tile's hit only captures teleport clicks; it must not hide hover tips for the blips above it.
 fn enrich_minimap_blip_tooltip(
     snap: &mut soloroth_ui::snapshot::Snapshot,
     state: &UiState,
     hover: &minimap_blips::MinimapBlipHover,
     src: &SnapSources,
 ) {
-    if state.hover.is_some() || snap.tooltip.is_some() {
+    if matches!(state.hover, Some(id) if id != soloroth_ui::product::hit::MAP_MINIMAP)
+        || snap.tooltip.is_some()
+    {
         return;
     }
     let Some(names) = src.names.as_ref() else {
