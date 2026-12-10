@@ -90,6 +90,7 @@ paint 顺序即 z 语义（见下文 z 带）。
 ```
 面板主体:   PANEL_Z_BASE(150) + rank * PANEL_Z_STEP(50)   // panel_stack 决定叠放次序
 施法条:     Z_CAST       = 7900
+模态框:     Z_MODAL      = 7950   // 确认/胶水状态/死亡释放，盖在所有面板与施法条之上
 弹层/菜单:  Z_POPUP      = 8000
 tooltip:    Z_TOOLTIP    = 8100   // tip/popup z 带位于 panels+modal 之上
 拖拽残影:   Z_DRAG_GHOST = 8200

@@ -2,10 +2,10 @@
 
 use crate::quad::{Align, Frame, Rect};
 use crate::snapshot::{ConfirmDialogSnap, ConfirmKind, Snapshot};
-use crate::state::{id, UiState};
+use crate::state::{id, UiState, Z_MODAL};
 use crate::tokens;
 
-const Z: u32 = 450;
+const Z: u32 = Z_MODAL;
 
 pub fn paint(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     let Some(m) = snap.modal.as_ref() else {
