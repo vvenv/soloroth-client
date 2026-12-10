@@ -3205,7 +3205,6 @@ fn native_keys(
     mut clipboard: NonSendMut<HostClipboard>,
     window: Query<(&Window, Option<&RawHandleWrapper>), With<PrimaryWindow>>,
     cine: Option<Res<crate::cinematic::Cinematic>>,
-    mut cine_skip: ResMut<NativeCinematicSkip>,
 ) {
     let in_world = *client.get() == ClientState::InWorld;
 
@@ -3377,7 +3376,7 @@ fn native_keys(
         } else if cine.as_deref().is_some_and(|c| c.is_playing()) {
             // A cinematic is on screen: ESC pops the skip-confirm instead of opening the menu;
             // the dialog is painted next frame from `NativeCinematicSkip`.
-            cine_skip.0 = true;
+            sinks.cine_skip.0 = true;
             Action::None
         } else {
             input::key_snap(&mut state.0, "Escape", snap)
@@ -3426,7 +3425,7 @@ fn native_keys(
     let esc_pressed = keys.just_pressed(KeyCode::Escape);
     // ESC just opened the cinematic skip-confirm (action stays None): eat the key so it does not
     // also toggle the game menu or reach the world frame.
-    if esc_pressed && action == Action::None && cine_skip.0 {
+    if esc_pressed && action == Action::None && sinks.cine_skip.0 {
         consumed.push(KeyCode::Escape);
     }
     if action != Action::None {
