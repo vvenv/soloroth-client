@@ -16,6 +16,12 @@ const CLASSES_ATLAS: &str = "Interface\\Glues\\CharacterCreate\\UI-CharacterCrea
 const GENDER_ATLAS: &str = "Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Gender";
 const FACTION_A: &str = "Interface\\TargetingFrame\\UI-PVP-Alliance";
 const FACTION_H: &str = "Interface\\TargetingFrame\\UI-PVP-Horde";
+// Stock faction crests are 64² PNGs with wide transparent margins; crop to the art (plus a
+// pixel of glow) and keep the crest's aspect, so it reads as tall as a gender atlas glyph.
+const FACTION_A_UV: [f32; 4] = [6.0 / 64.0, 34.0 / 64.0, 1.0 / 64.0, 42.0 / 64.0];
+const FACTION_H_UV: [f32; 4] = [0.0, 40.0 / 64.0, 0.0, 40.0 / 64.0];
+const FACTION_A_ASPECT: f32 = 28.0 / 41.0;
+const FACTION_H_ASPECT: f32 = 1.0;
 const ARROW_LEFT: &str = "Interface\\Glues\\Common\\Glue-LeftArrow-Button-Up";
 const ARROW_RIGHT: &str = "Interface\\Glues\\Common\\Glue-RightArrow-Button-Up";
 
@@ -312,6 +318,7 @@ fn paint_create(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             Z + 8,
             GENDER_ATLAS,
             Some(uv),
+            1.0,
             on,
         );
         frame.label(
@@ -329,11 +336,11 @@ fn paint_create(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     }
     y += pair_h + 18.0;
 
-    // Faction — same square-in-wide-cell treatment as gender (PVP crest, not stretched).
+    // Faction — same cell as gender, glyph height-matched (PVP crest, cropped to its art).
     // Filters the race grid to a stable 4-slot row (Alliance / Horde each have 4).
-    for (i, (hid, path, alliance)) in [
-        (id::GLUE_FACTION_A, FACTION_A, true),
-        (id::GLUE_FACTION_H, FACTION_H, false),
+    for (i, (hid, path, uv, aspect, alliance)) in [
+        (id::GLUE_FACTION_A, FACTION_A, FACTION_A_UV, FACTION_A_ASPECT, true),
+        (id::GLUE_FACTION_H, FACTION_H, FACTION_H_UV, FACTION_H_ASPECT, false),
     ]
     .into_iter()
     .enumerate()
@@ -347,7 +354,8 @@ fn paint_create(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             Rect::new(xr, y, pair_w, pair_h),
             Z + 8,
             path,
-            None,
+            Some(uv),
+            aspect,
             on,
         );
         frame.label(
@@ -560,7 +568,8 @@ fn paint_create(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     paint_create_footer(frame, state, &r);
 }
 
-/// Wide toggle cell with a centered square glyph (gender atlas halves / faction crests).
+/// Wide toggle cell with a centered glyph (gender atlas halves / faction crests). The glyph is
+/// sized by cell height; `aspect` (width ÷ height) keeps non-square art from stretching.
 fn paint_square_atlas_toggle(
     frame: &mut Frame,
     id: HitId,
@@ -568,16 +577,18 @@ fn paint_square_atlas_toggle(
     z: u32,
     path: &str,
     uv: Option<[f32; 4]>,
+    aspect: f32,
     hover: bool,
 ) {
     let border = if hover { tokens::HOVER } else { tokens::BORDER };
     let bw = (rect.h * 0.12).clamp(2.0, tokens::ACTION_BORDER);
     frame.border_box_w(rect, z, tokens::SLOT, border, bw);
-    let icon = (rect.h - bw * 2.0 - 4.0).max(12.0);
-    let ix = rect.x + (rect.w - icon) * 0.5;
-    let iy = rect.y + (rect.h - icon) * 0.5;
+    let icon_h = (rect.h - bw * 2.0 - 4.0).max(12.0);
+    let icon_w = icon_h * aspect;
+    let ix = rect.x + (rect.w - icon_w) * 0.5;
+    let iy = rect.y + (rect.h - icon_h) * 0.5;
     frame.textured(
-        Rect::new(ix, iy, icon, icon),
+        Rect::new(ix, iy, icon_w, icon_h),
         z + 2,
         [1.0, 1.0, 1.0, 1.0],
         path,

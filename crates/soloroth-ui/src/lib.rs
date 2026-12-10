@@ -1495,20 +1495,35 @@ mod tests {
                 .any(|h| h.id == id::GLUE_LOOK_BASE || h.id == HitId(id::GLUE_LOOK_BASE.0 + 1)),
             "look arrow hits"
         );
-        // Gender / faction glyphs stay square inside the wide toggle (no stretch).
-        for needle in ["UI-CharacterCreate-Gender", "UI-PVP-Alliance"] {
-            let glyph = frame
+        // Gender glyph stays square; the faction crest is cropped to its art and height-matched,
+        // so both toggle glyphs read the same size (the crest keeps its own aspect).
+        let glyph = |needle: &str| {
+            frame
                 .quads
                 .iter()
                 .find(|q| q.texture.as_deref().is_some_and(|p| p.contains(needle)))
-                .unwrap_or_else(|| panic!("{needle} drawn"));
-            assert!(
-                (glyph.rect.w - glyph.rect.h).abs() < 0.5,
-                "{needle} icon square, got {}×{}",
-                glyph.rect.w,
-                glyph.rect.h
-            );
-        }
+                .unwrap_or_else(|| panic!("{needle} drawn"))
+        };
+        let gender = glyph("UI-CharacterCreate-Gender");
+        assert!(
+            (gender.rect.w - gender.rect.h).abs() < 0.5,
+            "gender icon square, got {}×{}",
+            gender.rect.w,
+            gender.rect.h
+        );
+        let crest = glyph("UI-PVP-Alliance");
+        assert!(
+            (crest.rect.h - gender.rect.h).abs() < 0.5,
+            "faction crest height matches the gender glyph, got {} vs {}",
+            crest.rect.h,
+            gender.rect.h
+        );
+        assert!(
+            crest.rect.w < crest.rect.h,
+            "alliance crest keeps its tall aspect, got {}×{}",
+            crest.rect.w,
+            crest.rect.h
+        );
         assert!(
             frame.quads.iter().any(|q| {
                 q.texture
