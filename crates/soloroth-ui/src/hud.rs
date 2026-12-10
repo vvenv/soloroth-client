@@ -1,5 +1,6 @@
 //! Core HUD: unit frames, action bar, xp/cast, bags, message log, minimap chrome.
 
+use crate::product::hit as phit;
 use crate::quad::{Align, Frame, HitId, Rect};
 use crate::snapshot::Snapshot;
 use crate::state::{id, UiState, UnitMenuKind};
@@ -65,6 +66,7 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     xp_cast(frame, snap, bar_top);
     mirror_timers(frame, snap);
     minimap_chrome(frame, state, snap);
+    paint_minimap_tele(frame, state);
     let mm_left_y = track_buttons(frame, state, snap);
     dungeon_progress_chip(frame, state, snap, mm_left_y);
     paint_unit_menu(frame, state, snap);
@@ -1487,8 +1489,15 @@ fn zone_coord_label(snap: &Snapshot) -> Option<String> {
 
 fn minimap_chrome(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let mm = minimap_rect(snap);
-    // Geometry for wheel zoom (no hit — clicks still reach FrameXML ping / world).
+    // Geometry for wheel zoom (wheel reads this rect, not the hit below).
     state.minimap_rect = Some(mm);
+    // Capture left-clicks on the tile: they place a teleport marker (paint_minimap_tele)
+    // instead of falling through to the world / FrameXML ping.
+    frame.hits.push(crate::quad::Hit {
+        id: phit::MAP_MINIMAP,
+        rect: mm,
+        z: Z_MM,
+    });
     let chrome = MINIMAP_CHROME;
     // Border only — tiles sit in the hole via MinimapWidget.
     frame.border_box_w(
@@ -1525,6 +1534,25 @@ fn minimap_chrome(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             Align::Center,
         );
     }
+}
+
+/// Confirm icon for the minimap teleport marker: the host fills `state.minimap_tele` (world
+/// point + screen anchor) on a minimap click; clicking the icon fires `.go xy` there.
+fn paint_minimap_tele(frame: &mut Frame, state: &UiState) {
+    let Some(marker) = state.minimap_tele.as_ref() else {
+        return;
+    };
+    const SZ: f32 = 24.0;
+    let x = (marker.anchor.0 - SZ * 0.5).max(0.0);
+    let y = (marker.anchor.1 - SZ * 0.5).max(0.0);
+    let r = Rect::new(x, y, SZ, SZ);
+    frame.icon_button(
+        phit::MAP_MINIMAP_TELE,
+        r,
+        crate::state::Z_POPUP,
+        "Spell_Arcane_TeleportStormWind",
+        state.hover == Some(phit::MAP_MINIMAP_TELE),
+    );
 }
 
 fn paint_chat_box(frame: &mut Frame, state: &mut UiState, snap: &Snapshot, bar_top: f32) {

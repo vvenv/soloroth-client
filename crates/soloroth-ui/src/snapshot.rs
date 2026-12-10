@@ -613,6 +613,8 @@ pub enum ConfirmKind {
     PartyInvite,
     /// Innkeeper hearthstone bind (`CONFIRM_BINDER`).
     Binder,
+    /// Class trainer respec question (`CONFIRM_TALENT_WIPE`); body names the cost.
+    TalentWipe,
     /// Drop held bag/bank item on empty world (`DELETE_ITEM` / `DELETE_GOOD_ITEM`).
     DestroyItem {
         wire_bag: u8,
@@ -627,6 +629,8 @@ pub enum ConfirmKind {
     DeathXpLoss,
     /// Stock `GlueDialog` (status / confirm) mirrored into the Adapta modal on glue screens.
     GlueDialog,
+    /// Confirm skipping a playing in-world cinematic (ESC during the race intro / a scene fly-by).
+    CinematicSkip,
 }
 
 /// One exclusive confirm / death / invite dialog.

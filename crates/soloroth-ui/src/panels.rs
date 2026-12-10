@@ -2680,49 +2680,23 @@ fn paint_map_menu(frame: &mut Frame, state: &UiState, menu: &crate::state::MapMe
     if menu.uv.is_none() {
         return;
     }
-    let rows: Vec<(HitId, &str)> = vec![(phit::MAP_MENU_TELE, "传送")];
-    // Symmetric 4px pad on all four sides: box border → 4px → button → label.
-    const PAD: f32 = 4.0;
-    const ROW_H: f32 = 24.0;
-    // Two 12px CJK glyphs ≈ 24px wide; give it a square-ish 56px box so hover reads even.
-    const W: f32 = 56.0;
-    let h = PAD * 2.0 + rows.len() as f32 * ROW_H;
-    let x = menu.anchor.x;
-    let mut y = menu.anchor.bottom() + PAD;
-    // Anchor is the click point; flip above if it would hang far below.
-    if y + h > menu.anchor.y + 120.0 {
-        y = menu.anchor.y - h - PAD;
+    // A single icon button (teleport spell icon) seats just below the click point, centered
+    // on it horizontally; flip above when it would spill far down.
+    const SZ: f32 = 28.0;
+    const GAP: f32 = 4.0;
+    let x = menu.anchor.x - SZ * 0.5;
+    let mut y = menu.anchor.bottom() + GAP;
+    if y + SZ > menu.anchor.y + 120.0 {
+        y = menu.anchor.y - SZ - GAP;
     }
-    let box_r = Rect::new(x, y, W, h);
-    let z = crate::state::Z_POPUP;
-    frame.backdrop(box_r.inset(1.0), z, tokens::PANEL, tokens::BORDER, 1.0);
-    for (i, (hid, label)) in rows.iter().enumerate() {
-        let rr = Rect::new(x + PAD, y + PAD + i as f32 * ROW_H, W - PAD * 2.0, ROW_H);
-        let hov = state.hover == Some(*hid);
-        frame.border_box(
-            rr,
-            z + 1,
-            if hov {
-                [0.2, 0.25, 0.2, 1.0]
-            } else {
-                tokens::SLOT
-            },
-            if hov { tokens::HOVER } else { tokens::BORDER },
-        );
-        frame.label(
-            rr,
-            z + 2,
-            (*label).to_string(),
-            12.0,
-            tokens::TEXT,
-            Align::Center,
-        );
-        frame.hits.push(crate::quad::Hit {
-            id: *hid,
-            rect: rr,
-            z: z + 3,
-        });
-    }
+    let r = Rect::new(x, y, SZ, SZ);
+    frame.icon_button(
+        phit::MAP_MENU_TELE,
+        r,
+        crate::state::Z_POPUP,
+        "Spell_Arcane_TeleportStormWind",
+        state.hover == Some(phit::MAP_MENU_TELE),
+    );
 }
 
 fn map_art(state: &UiState, snap: &Snapshot) -> (String, (f32, f32, f32, f32)) {

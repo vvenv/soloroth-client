@@ -9,7 +9,7 @@ use soloroth_ui::snapshot::{BagSlot, ConfirmKind, Snapshot};
 use crate::cvars::Cvars;
 use crate::ui_action::ActionBarSteps;
 use crate::glue_session::roster::{send_pick, IntroEyes, Roster};
-use crate::net::{CharPick, CharRequest, ChatKind, ClientCommand, NetCommands};
+use crate::net::{CharPick, ChatKind, ClientCommand, NetCommands};
 use crate::ui_bank::BankOpen;
 use crate::ui_gossip::GossipState;
 use crate::ui_loot::{LootConfig, LootState, NativeLootTake};
@@ -71,6 +71,7 @@ pub(super) fn apply(
     pending_enchant: Option<&mut crate::spell::targeting::PendingEnchantConfirm>,
     enchant_req: Option<&mut crate::spell::targeting::NativeEnchantModalReq>,
     binder: Option<&mut crate::ui_binder::BinderState>,
+    talent_wipe: Option<&mut crate::ui_talent_wipe::TalentWipeState>,
 ) -> bool {
     match action {
         Action::Quit | Action::GlueBack => return true,
@@ -97,16 +98,15 @@ pub(super) fn apply(
             }
         }
         Action::GlueDelete => {
-            if let (Some(roster), Some(pick)) = (roster, pick) {
-                let Some((guid, name)) = roster
-                    .chars
-                    .get(selected)
-                    .map(|c| (c.guid, c.name.clone()))
-                else {
+            if let (Some(roster), Some(script)) = (roster, script.as_deref_mut()) {
+                let Some(name) = roster.chars.get(selected).map(|c| c.name.clone()) else {
                     return false;
                 };
-                let _ = pick.0.send(CharRequest::Delete(guid));
-                log.push(format!("删除角色：{name}"));
+                // The glue manager owns the delete operation and refreshes the roster on its reply.
+                match script.run(&format!("DeleteCharacter({})", selected + 1)) {
+                    Ok(_) => log.push(format!("删除角色：{name}")),
+                    Err(e) => log.push(format!("删除失败：{e}")),
+                }
             }
         }
         Action::GlueSelect(i) => {
@@ -675,6 +675,7 @@ pub(super) fn apply(
                 pending_enchant,
                 enchant_req,
                 binder,
+                talent_wipe,
                 log,
             );
         }
@@ -693,6 +694,7 @@ pub(super) fn apply(
                 pending_enchant,
                 enchant_req,
                 binder,
+                talent_wipe,
                 log,
             );
         }
@@ -711,6 +713,7 @@ pub(super) fn apply(
                 pending_enchant,
                 enchant_req,
                 binder,
+                talent_wipe,
                 log,
             );
         }
@@ -883,6 +886,16 @@ pub(super) fn apply(
                     &format!(".go xy {wx:.2} {wy:.2} {}", map_zones.click_map_id),
                 );
             }
+        }
+        Action::TeleportMinimap { x_milli, y_milli } => {
+            let x = x_milli as f32 / 1000.0;
+            let y = y_milli as f32 / 1000.0;
+            remember_pos(tele_back, player_pos);
+            say(
+                commands,
+                log,
+                &format!(".go xy {x:.2} {y:.2} {}", player_pos.map),
+            );
         }
         Action::DungeonResetAll => {
             if let Some(c) = commands {
@@ -1244,6 +1257,7 @@ fn apply_modal(
     pending_enchant: Option<&mut crate::spell::targeting::PendingEnchantConfirm>,
     enchant_req: Option<&mut crate::spell::targeting::NativeEnchantModalReq>,
     binder: Option<&mut crate::ui_binder::BinderState>,
+    talent_wipe: Option<&mut crate::ui_talent_wipe::TalentWipeState>,
     log: &mut NativeLog,
 ) {
     let Some(modal) = frame_snap.and_then(|s| s.modal.as_ref()) else {
@@ -1364,6 +1378,34 @@ fn apply_modal(
                 log.push("已取消设置炉石".into());
             }
         }
+        ConfirmKind::TalentWipe => {
+            let Some(wipe) = talent_wipe else {
+                log.push("遗忘天赋失败：无待确认状态".into());
+                return;
+            };
+            if accept {
+                let Some(npc) = wipe.pending() else {
+                    log.push("遗忘天赋失败：没有训练师".into());
+                    return;
+                };
+                // Stock dialog refuses past the purse (`ERR_NOT_ENOUGH_MONEY`, no packet).
+                let cost = wipe.cost();
+                let money = frame_snap.map_or(0, |s| s.gold);
+                if cost > money {
+                    log.push("你没有足够的金钱。".into());
+                    return;
+                }
+                if let Some(c) = commands {
+                    let _ = c.0.send(ClientCommand::TalentWipeConfirm { trainer: npc });
+                    wipe.clear();
+                    log.push("已遗忘天赋".into());
+                } else {
+                    log.push("遗忘天赋失败：无网络".into());
+                }
+            } else {
+                wipe.clear();
+            }
+        }
         // Destroy confirm is applied in `ActionSinks` (needs `UiState` for pending + drag).
         ConfirmKind::DestroyItem { .. } => {}
         ConfirmKind::DeathRelease => {
@@ -1464,6 +1506,8 @@ fn apply_modal(
                 log.push(format!("对话框失败：{e}"));
             }
         }
+        // Applied in `ActionSinks::apply_cinematic_skip_modal` before this shared path runs.
+        ConfirmKind::CinematicSkip => {}
     }
 }
 

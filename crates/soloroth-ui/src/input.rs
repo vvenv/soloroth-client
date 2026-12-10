@@ -203,6 +203,12 @@ pub enum Action {
         u_milli: u16,
         v_milli: u16,
     },
+    /// Confirm the minimap teleport marker → host `.go xy` on the current map. Coords are
+    /// signed milli-yards (`Eq` on `Action` forbids float fields).
+    TeleportMinimap {
+        x_milli: i32,
+        y_milli: i32,
+    },
     /// Zoom world map out to continent overview.
     MapZoomOut,
     BotsDismiss,
@@ -588,6 +594,9 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
     }
     if state.map_menu.is_some() && id != phit::MAP_MENU_TELE && id != phit::MAP_MENU_ZOOM {
         state.map_menu = None;
+    }
+    if state.minimap_tele.is_some() && id != phit::MAP_MINIMAP && id != phit::MAP_MINIMAP_TELE {
+        state.minimap_tele = None;
     }
     // Farm dropdown: dismiss on any click that is not the trigger or a row.
     if state.farm_open
@@ -1179,6 +1188,18 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         // Left-click canvas: drill into a zone under the UV, or open the ops menu at leaf.
         id if id == phit::MAP_CANVAS => map_canvas_left(state, snap),
+        // Minimap click: the host already filled `state.minimap_tele` (world point + anchor)
+        // before `click_snap`; the confirm icon paints on the next frame.
+        id if id == phit::MAP_MINIMAP => Action::None,
+        id if id == phit::MAP_MINIMAP_TELE => {
+            let Some(marker) = state.minimap_tele.take() else {
+                return Action::None;
+            };
+            Action::TeleportMinimap {
+                x_milli: (marker.world.0 * 1000.0) as i32,
+                y_milli: (marker.world.1 * 1000.0) as i32,
+            }
+        }
         id if id == phit::MAP_MENU_TELE => {
             let uv = state.map_menu.as_ref().and_then(|m| m.uv);
             state.map_menu = None;
@@ -2263,6 +2284,11 @@ pub fn right_click_hit(
     if state.map_menu.is_some() {
         state.map_menu = None;
     }
+    if id == phit::MAP_MINIMAP {
+        state.minimap_tele = None;
+        // Not consumed: the right-click still reaches the world to turn the camera.
+        return None;
+    }
     let anchor = anchor.unwrap_or(Rect::new(0.0, 0.0, 140.0, 40.0));
     match id {
         // Plate / title / ×: consume so the click does not reach a covered panel or the world.
@@ -2962,6 +2988,10 @@ pub fn key_snap(state: &mut UiState, key: &str, snap: &Snapshot) -> Action {
                 clear_drag(state);
                 return Action::None;
             }
+            if state.minimap_tele.is_some() {
+                state.minimap_tele = None;
+                return Action::None;
+            }
             if state.map_menu.is_some() {
                 state.map_menu = None;
                 return Action::None;
@@ -3267,6 +3297,67 @@ mod map_click_tests {
         );
         assert_eq!(state.map_continent, 1);
         assert_eq!(state.map_zone, Some(1));
+    }
+}
+
+#[cfg(test)]
+mod minimap_tele_tests {
+    use super::*;
+    use crate::state::MinimapTele;
+
+    fn state_with_marker() -> UiState {
+        let mut state = UiState::default();
+        state.minimap_tele = Some(MinimapTele {
+            world: (1234.5, -567.25),
+            anchor: (80.0, 90.0),
+        });
+        state
+    }
+
+    #[test]
+    fn confirm_emits_world_milli_coords_and_clears_marker() {
+        let mut state = state_with_marker();
+        assert_eq!(
+            click_snap(&mut state, phit::MAP_MINIMAP, &Snapshot::default()),
+            Action::None
+        );
+        assert!(state.minimap_tele.is_some());
+        assert_eq!(
+            click_snap(&mut state, phit::MAP_MINIMAP_TELE, &Snapshot::default()),
+            Action::TeleportMinimap {
+                x_milli: 1_234_500,
+                y_milli: -567_250,
+            }
+        );
+        assert!(state.minimap_tele.is_none());
+    }
+
+    #[test]
+    fn other_left_click_clears_marker() {
+        let mut state = state_with_marker();
+        assert_eq!(
+            click_snap(&mut state, HitId(0), &Snapshot::default()),
+            Action::None
+        );
+        assert!(state.minimap_tele.is_none());
+    }
+
+    #[test]
+    fn escape_clears_marker_without_opening_menu() {
+        let mut state = state_with_marker();
+        assert_eq!(key(&mut state, "Escape"), Action::None);
+        assert!(state.minimap_tele.is_none());
+        assert!(!state.esc_open);
+    }
+
+    #[test]
+    fn minimap_right_click_clears_marker_without_consuming() {
+        let mut state = state_with_marker();
+        assert_eq!(
+            right_click_hit(&mut state, phit::MAP_MINIMAP, &Snapshot::default(), None),
+            None
+        );
+        assert!(state.minimap_tele.is_none());
     }
 }
 

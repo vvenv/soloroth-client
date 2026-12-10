@@ -120,6 +120,16 @@ pub struct MapMenu {
     pub uv: Option<(f32, f32)>,
 }
 
+/// Minimap teleport marker: a world point picked by left-clicking the minimap, with the screen
+/// point the confirm icon is centered on. Cleared on teleport, Esc, or any other click.
+#[derive(Clone, Debug)]
+pub struct MinimapTele {
+    /// Target WoW world `(x, y)` on the current map (host-computed from the click).
+    pub world: (f32, f32),
+    /// Screen point clicked — the icon seats here.
+    pub anchor: (f32, f32),
+}
+
 /// Bag/bank item held for a destroy confirm (native `DELETE_ITEM` stand-in).
 #[derive(Clone, Debug)]
 pub struct PendingDestroy {
@@ -153,6 +163,8 @@ pub struct UiState {
     pub unit_menu: Option<UnitMenu>,
     /// World-map right-click menu.
     pub map_menu: Option<MapMenu>,
+    /// Minimap teleport marker (icon → `.go xy`); set by the host on a minimap click.
+    pub minimap_tele: Option<MinimapTele>,
     /// Skills panel scroll offset (rows).
     pub skills_offset: usize,
     pub talents_open: bool,
@@ -532,6 +544,7 @@ impl UiState {
         self.inspect_open = false;
         self.unit_menu = None;
         self.map_menu = None;
+        self.minimap_tele = None;
         self.skills_offset = 0;
         self.talents_open = false;
         self.talent_scroll = 0.0;
@@ -583,6 +596,7 @@ impl Default for UiState {
             inspect_open: false,
             unit_menu: None,
             map_menu: None,
+            minimap_tele: None,
             skills_offset: 0,
             talents_open: false,
             talent_tab: 0,

@@ -148,6 +148,12 @@ impl SessionPosts {
     pub(crate) fn take_stop_cinematic(&self) -> bool {
         self.stop_cinematic.swap(false, Ordering::Relaxed)
     }
+
+    /// Post a skip from outside the script VM (native UI's ESC-confirm accept). The cinematic
+    /// chain's [`take_stop`](crate::cinematic::take_stop) pays it, exactly as `StopCinematic()`.
+    pub(crate) fn request_stop_cinematic(&self) {
+        self.stop_cinematic.store(true, Ordering::Relaxed);
+    }
 }
 /// The session verbs' engine half ([`crate::script_calls::ScriptCallHost`]): each sends its
 /// packet and sets its latch before the verb returns, as the reference's bindings call into

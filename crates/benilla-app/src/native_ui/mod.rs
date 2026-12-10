@@ -309,6 +309,8 @@ struct NativePaintOut<'w> {
     frame_snap: ResMut<'w, NativeFrameSnap>,
     map_zones: ResMut<'w, NativeMapZones>,
     player_pos: ResMut<'w, NativePlayerPos>,
+    cine: Option<Res<'w, crate::cinematic::Cinematic>>,
+    cine_skip: ResMut<'w, NativeCinematicSkip>,
 }
 
 /// Unit token queued by a native click; drained with ScriptSelect alone (avoids B0002).
@@ -333,6 +335,12 @@ struct NativeCastReq {
 /// Clear party invite popup after AcceptGroup/DeclineGroup.
 #[derive(Resource, Default)]
 struct NativeClearPartyInvite(pub bool);
+
+/// The native "skip the playing cinematic?" confirm is up; ESC opened it, the accept/decline
+/// handler clears it. Kept separate from [`UiState`] so the world cinematic need not live in the
+/// product-UI crate.
+#[derive(Resource, Default)]
+struct NativeCinematicSkip(pub bool);
 
 /// Glue / chat / log / bag / talent / options sinks for a native click / key.
 ///
@@ -385,11 +393,17 @@ struct ActionSinks<'w> {
     pending_enchant: Option<ResMut<'w, crate::spell::targeting::PendingEnchantConfirm>>,
     enchant_req: Option<ResMut<'w, crate::spell::targeting::NativeEnchantModalReq>>,
     binder: Option<ResMut<'w, crate::ui_binder::BinderState>>,
+    talent_wipe: Option<ResMut<'w, crate::ui_talent_wipe::TalentWipeState>>,
+    cine_skip: ResMut<'w, NativeCinematicSkip>,
+    session_posts: Option<Res<'w, crate::ui_logout::SessionPosts>>,
 }
 
 impl ActionSinks<'_> {
     fn apply(&mut self, action: Action, selected: usize, state: &mut UiState) -> bool {
         if self.apply_destroy_modal(&action, state) {
+            return false;
+        }
+        if self.apply_cinematic_skip_modal(&action) {
             return false;
         }
         if matches!(
@@ -490,6 +504,7 @@ impl ActionSinks<'_> {
             self.pending_enchant.as_deref_mut(),
             self.enchant_req.as_deref_mut(),
             self.binder.as_deref_mut(),
+            self.talent_wipe.as_deref_mut(),
         );
         if save_layout {
             layout_prefs::save(&layout_prefs::LayoutPrefs::from_state(state));
@@ -538,6 +553,34 @@ impl ActionSinks<'_> {
         state.content_drag = None;
         true
     }
+
+    /// Native ESC-confirm for a playing cinematic: accept posts the skip (the cinematic chain's
+    /// `take_stop` pays it), decline keeps the shot running. Returns true when the modal kind was
+    /// `CinematicSkip` so the caller skips the shared modal path.
+    fn apply_cinematic_skip_modal(&mut self, action: &Action) -> bool {
+        let accept = match action {
+            Action::ModalAccept => true,
+            Action::ModalDecline => false,
+            _ => return false,
+        };
+        let Some(soloroth_ui::snapshot::ConfirmKind::CinematicSkip) =
+            self.frame_snap.0.modal.as_ref().map(|m| m.kind.clone())
+        else {
+            return false;
+        };
+        if accept {
+            if let Some(posts) = self.session_posts.as_deref() {
+                posts.request_stop_cinematic();
+                self.log.push("已跳过过场动画".into());
+            } else {
+                self.log.push("跳过失败：无会话".into());
+            }
+        } else {
+            self.log.push("继续播放过场动画".into());
+        }
+        self.cine_skip.0 = false;
+        true
+    }
 }
 
 pub struct NativeUiPlugin;
@@ -573,6 +616,7 @@ impl Plugin for NativeUiPlugin {
             .init_resource::<NativeFollowReq>()
             .init_resource::<NativeCastReqs>()
             .init_resource::<NativeClearPartyInvite>()
+            .init_resource::<NativeCinematicSkip>()
             .init_resource::<NativePaperdoll>()
             .init_resource::<NativeInspect>()
             // Paint must sit in [`UiQuadAppend`]: overlays clear before that set and the mesh
@@ -1138,6 +1182,37 @@ fn fill_destroy_modal(snap: &mut soloroth_ui::snapshot::Snapshot, state: &UiStat
     });
 }
 
+/// Native ESC-confirm to skip a playing in-world cinematic (race intro / a scene fly-by). The
+/// dialog is opened by [`native_keys`] on ESC and applied in `ActionSinks::apply`; this only
+/// keeps it on screen while the shot plays, and drops it if the cinematic ends on its own.
+fn fill_cinematic_skip_modal(
+    snap: &mut soloroth_ui::snapshot::Snapshot,
+    cine: Option<&crate::cinematic::Cinematic>,
+    pending: &mut NativeCinematicSkip,
+) {
+    if snap.modal.is_some() {
+        return;
+    }
+    if !pending.0 {
+        return;
+    }
+    if cine.is_some_and(|c| c.is_playing()) {
+        snap.modal = Some(soloroth_ui::snapshot::ConfirmDialogSnap {
+            kind: soloroth_ui::snapshot::ConfirmKind::CinematicSkip,
+            title: "跳过动画".into(),
+            body: "是否跳过当前动画播放？".into(),
+            ok: "跳过".into(),
+            cancel: Some("取消".into()),
+            alt: None,
+            icon: None,
+            ok_enabled: true,
+        });
+    } else {
+        // The cinematic ended (naturally or already skipped) while the dialog was up.
+        pending.0 = false;
+    }
+}
+
 /// Mirror stock `GlueDialog` into the Adapta modal (paint is muted on the GlueXML frame).
 fn fill_glue_dialog(snap: &mut soloroth_ui::snapshot::Snapshot, script: &UiScript) {
     let Ok((shown, which, text, btn1, btn2, btn3)) = script.eval::<(
@@ -1447,6 +1522,7 @@ fn native_paint(
         state.0.map_continent,
     );
     fill_destroy_modal(&mut snap, &state.0);
+    fill_cinematic_skip_modal(&mut snap, out.cine.as_deref(), &mut out.cine_skip);
     if mode == Mode::Glue && !snap.chars.is_empty() && state.0.glue_selected >= snap.chars.len() {
         state.0.glue_selected = snap.selected_char.min(snap.chars.len() - 1);
     }
@@ -2723,6 +2799,9 @@ fn native_pointer(
             if id == soloroth_ui::product::hit::MAP_CANVAS {
                 fill_map_click_uv(&mut state.0, pos.x, pos.y);
             }
+            if id == soloroth_ui::product::hit::MAP_MINIMAP {
+                fill_minimap_tele(&mut state.0, pos.x, pos.y, snap, &mm_zoom, mm_inside.0);
+            }
             // Cursor already holds a payload → drop/swap on this click.
             // Otherwise start a content drag from spellbook / bag / action.
             if state.0.drag.is_none()
@@ -2907,6 +2986,37 @@ fn fill_map_click_uv(state: &mut soloroth_ui::state::UiState, x: f32, y: f32) {
     if let Some((u, v)) = map_canvas_uv(state, x, y) {
         state.map_click_uv = Some((u, v));
     }
+}
+
+/// Convert a left-click on the minimap tile into a world point on the current map and store it
+/// (with the screen anchor) so soloroth-ui can paint the confirm icon. Inverts the blip
+/// world→screen transform the minimap renderer uses: screen = center + ((wy - Y)·k, (wx - X)·k)
+/// with k = (side/2)/radius, so X = wx - (y - cy)/k and Y = wy - (x - cx)/k (1/k = 2·radius/side).
+fn fill_minimap_tele(
+    state: &mut soloroth_ui::state::UiState,
+    x: f32,
+    y: f32,
+    snap: &soloroth_ui::snapshot::Snapshot,
+    zoom: &MinimapZoom,
+    inside: bool,
+) {
+    let Some(r) = state.minimap_rect else {
+        return;
+    };
+    let side = r.w.min(r.h);
+    if side <= 0.0 {
+        return;
+    }
+    let radius = benilla_ui::widget::minimap_radius_yd(zoom.outdoor, zoom.inside, inside);
+    let k = side * 0.5 / radius;
+    let cx = r.x + r.w * 0.5;
+    let cy = r.y + r.h * 0.5;
+    let world_x = snap.pos_x - (y - cy) / k;
+    let world_y = snap.pos_y - (x - cx) / k;
+    state.minimap_tele = Some(soloroth_ui::state::MinimapTele {
+        world: (world_x, world_y),
+        anchor: (x, y),
+    });
 }
 
 fn fill_map_hover_uv(state: &mut soloroth_ui::state::UiState, x: f32, y: f32) {
@@ -3094,6 +3204,8 @@ fn native_keys(
     layout: Option<Res<crate::bindings::LayoutNames>>,
     mut clipboard: NonSendMut<HostClipboard>,
     window: Query<(&Window, Option<&RawHandleWrapper>), With<PrimaryWindow>>,
+    cine: Option<Res<crate::cinematic::Cinematic>>,
+    mut cine_skip: ResMut<NativeCinematicSkip>,
 ) {
     let in_world = *client.get() == ClientState::InWorld;
 
@@ -3262,6 +3374,11 @@ fn native_keys(
             } else {
                 Action::None
             }
+        } else if cine.as_deref().is_some_and(|c| c.is_playing()) {
+            // A cinematic is on screen: ESC pops the skip-confirm instead of opening the menu;
+            // the dialog is painted next frame from `NativeCinematicSkip`.
+            cine_skip.0 = true;
+            Action::None
         } else {
             input::key_snap(&mut state.0, "Escape", snap)
         }
@@ -3306,8 +3423,14 @@ fn native_keys(
     };
 
     let mut consumed = Vec::new();
+    let esc_pressed = keys.just_pressed(KeyCode::Escape);
+    // ESC just opened the cinematic skip-confirm (action stays None): eat the key so it does not
+    // also toggle the game menu or reach the world frame.
+    if esc_pressed && action == Action::None && cine_skip.0 {
+        consumed.push(KeyCode::Escape);
+    }
     if action != Action::None {
-        if keys.just_pressed(KeyCode::Escape) {
+        if esc_pressed {
             consumed.push(KeyCode::Escape);
         }
         if sinks.apply(action, state.0.glue_selected, &mut state.0) {
@@ -3662,4 +3785,112 @@ fn digit_action(keys: &ButtonInput<KeyCode>) -> Option<u32> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod minimap_tele_tests {
+    use super::*;
+    use soloroth_ui::quad::Rect;
+    use soloroth_ui::snapshot::Snapshot;
+
+    fn run(px: f32, py: f32, click_x: f32, click_y: f32) -> (f32, f32) {
+        let mut state = UiState::default();
+        // 140×140 minimap seat with centre (170, 170).
+        state.minimap_rect = Some(Rect::new(100.0, 100.0, 140.0, 140.0));
+        let mut snap = Snapshot::default();
+        snap.pos_x = px;
+        snap.pos_y = py;
+        let zoom = MinimapZoom {
+            outdoor: 3,
+            inside: 3,
+        };
+        fill_minimap_tele(&mut state, click_x, click_y, &snap, &zoom, false);
+        state.minimap_tele.expect("marker set").world
+    }
+
+    #[test]
+    fn centre_click_maps_to_player() {
+        let (x, y) = run(1000.0, 2000.0, 170.0, 170.0);
+        assert!((x - 1000.0).abs() < 0.01, "x={x}");
+        assert!((y - 2000.0).abs() < 0.01, "y={y}");
+    }
+
+    #[test]
+    fn inverse_matches_forward_transform() {
+        let px = 1000.0;
+        let py = 2000.0;
+        let side = 140.0;
+        let radius = benilla_ui::widget::minimap_radius_yd(3, 3, false);
+        let k = side * 0.5 / radius;
+        let (cx, cy) = (170.0, 170.0);
+        // World point north (+X) and west-ish (-Y) of the player.
+        let wx = px + 50.0;
+        let wy = py - 30.0;
+        // Forward (BlipCtx::offset): screen = centre + ((py - wy)·k, (px - wx)·k).
+        let sx = cx + (py - wy) * k;
+        let sy = cy + (px - wx) * k;
+        let (x, y) = run(px, py, sx, sy);
+        assert!((x - wx).abs() < 0.01, "x={x} expected {wx}");
+        assert!((y - wy).abs() < 0.01, "y={y} expected {wy}");
+    }
+
+    #[test]
+    fn axes_point_the_right_way() {
+        // +Y world renders to the left → clicking right of centre lowers world Y.
+        let (_x, right_y) = run(1000.0, 2000.0, 170.0 + 40.0, 170.0);
+        assert!(right_y < 2000.0, "right_y={right_y}");
+        // +X world (north) renders up → clicking above centre raises world X.
+        let (up_x, _y) = run(1000.0, 2000.0, 170.0, 170.0 - 40.0);
+        assert!(up_x > 1000.0, "up_x={up_x}");
+    }
+}
+
+#[cfg(test)]
+mod cine_skip_tests {
+    use super::*;
+    use crate::cinematic::Cinematic;
+    use soloroth_ui::snapshot::{ConfirmKind, Snapshot};
+
+    fn modal_kind(snap: &Snapshot) -> Option<ConfirmKind> {
+        snap.modal.as_ref().map(|m| m.kind.clone())
+    }
+
+    #[test]
+    fn pending_with_playing_cinematic_opens_confirm() {
+        let cine = Cinematic::playing_for_test();
+        let mut pending = NativeCinematicSkip(true);
+        let mut snap = Snapshot::default();
+        fill_cinematic_skip_modal(&mut snap, Some(&cine), &mut pending);
+        assert_eq!(modal_kind(&snap), Some(ConfirmKind::CinematicSkip));
+        assert!(pending.0, "kept pending while the shot still plays");
+    }
+
+    #[test]
+    fn pending_dropped_when_cinematic_absent() {
+        let mut pending = NativeCinematicSkip(true);
+        let mut snap = Snapshot::default();
+        fill_cinematic_skip_modal(&mut snap, None, &mut pending);
+        assert!(snap.modal.is_none(), "no dialog once the shot ended");
+        assert!(!pending.0, "stale pending cleared when nothing is playing");
+    }
+
+    #[test]
+    fn no_pending_leaves_modal_alone() {
+        let cine = Cinematic::playing_for_test();
+        let mut pending = NativeCinematicSkip(false);
+        let mut snap = Snapshot::default();
+        fill_cinematic_skip_modal(&mut snap, Some(&cine), &mut pending);
+        assert!(snap.modal.is_none());
+    }
+
+    #[test]
+    fn does_not_overwrite_an_open_dialog() {
+        let cine = Cinematic::playing_for_test();
+        let mut pending = NativeCinematicSkip(true);
+        let mut snap = Snapshot::default();
+        snap.modal = Some(soloroth_ui::modal::sample_for_tests());
+        let before = modal_kind(&snap);
+        fill_cinematic_skip_modal(&mut snap, Some(&cine), &mut pending);
+        assert_eq!(modal_kind(&snap), before, "an existing modal keeps priority");
+    }
 }

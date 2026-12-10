@@ -46,6 +46,10 @@ pub mod hit {
     /// Map context menu: teleport to click UV.
     pub const MAP_MENU_TELE: HitId = HitId(2483);
     pub const MAP_MENU_ZOOM: HitId = HitId(2485);
+    /// Minimap tile: left-click picks a world point for a teleport marker.
+    pub const MAP_MINIMAP: HitId = HitId(2486);
+    /// Minimap teleport marker confirm → `.go xy` to the picked point.
+    pub const MAP_MINIMAP_TELE: HitId = HitId(2487);
     /// Dungeon atlas: select map for dungeon list row / legend scroll.
     pub const ATLAS_SELECT_BASE: HitId = HitId(2490);
     /// Curated quick gifts (legacy `ITEMS` const).

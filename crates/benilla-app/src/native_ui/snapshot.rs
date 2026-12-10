@@ -133,7 +133,9 @@ pub(super) struct SnapSources<'w, 's> {
     pub pending_use: Option<Res<'w, PendingBindOnUse>>,
     /// Innkeeper `CONFIRM_BINDER` latch (native modal; FrameXML StaticPopup is skipped).
     pub binder: Option<Res<'w, crate::ui_binder::BinderState>>,
-    pub binder_reach: crate::ui_dialog_verbs::DialogReach<'w, 's>,
+    /// Class trainer respec latch (`CONFIRM_TALENT_WIPE`, native modal; StaticPopup is skipped).
+    pub talent_wipe: Option<Res<'w, crate::ui_talent_wipe::TalentWipeState>>,
+    pub dialog_reach: crate::ui_dialog_verbs::DialogReach<'w, 's>,
     pub area_underfoot: benilla_world::world_point::AreaUnderfoot<'w>,
     /// `SpellItemEnchantment.dbc` names for tip enchant / random-suffix lines.
     pub enchants: Option<Res<'w, crate::items::Enchants>>,
@@ -1176,7 +1178,7 @@ fn fill_modals(snap: &mut Snapshot, src: &SnapSources, me: Option<&ObjectStore>)
     // Innkeeper bind: latch is set by SMSG_BINDER_CONFIRM; hide while out of range
     // (stock CheckBinderDist). Area name fills the %s of CONFIRM_BINDER.
     if let Some(npc) = src.binder.as_ref().and_then(|b| b.pending()) {
-        if src.binder_reach.polled(npc) {
+        if src.dialog_reach.polled(npc) {
             let leaf = src.area_underfoot.area();
             let place = crate::ui_binder::area_name_of(
                 leaf,
@@ -1196,6 +1198,28 @@ fn fill_modals(snap: &mut Snapshot, src: &SnapSources, me: Option<&ObjectStore>)
                 cancel: Some("取消".into()),
                 alt: None,
                 icon: Some("Interface\\GossipFrame\\binderGossipIcon".into()),
+                ok_enabled: true,
+            });
+            return;
+        }
+    }
+
+    // Class trainer respec: MSG_TALENT_WIPE_CONFIRM's latch; hide while out of range
+    // (stock CheckTalentMasterDist). FrameXML's CONFIRM_TALENT_WIPE popup is not loaded here.
+    if let Some(npc) = src.talent_wipe.as_ref().and_then(|w| w.pending()) {
+        if src.dialog_reach.polled(npc) {
+            let cost = src.talent_wipe.as_ref().map_or(0, |w| w.cost());
+            snap.modal = Some(ConfirmDialogSnap {
+                kind: ConfirmKind::TalentWipe,
+                title: "遗忘天赋".into(),
+                body: format!(
+                    "确定要遗忘所有天赋吗？\n费用：{}",
+                    crate::ui_loot::native_copper_label(cost)
+                ),
+                ok: "确定".into(),
+                cancel: Some("取消".into()),
+                alt: None,
+                icon: Some("Interface\\GossipFrame\\trainerGossipIcon".into()),
                 ok_enabled: true,
             });
         }

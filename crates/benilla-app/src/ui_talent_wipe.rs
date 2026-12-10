@@ -46,6 +46,11 @@ impl TalentWipeState {
         self.npc
     }
 
+    /// The reset's cost in copper, for the native dialog's body.
+    pub(crate) fn cost(&self) -> u32 {
+        self.cost
+    }
+
     /// Retracts the question once the answer is sent.
     pub(crate) fn clear(&mut self) {
         self.npc = None;
