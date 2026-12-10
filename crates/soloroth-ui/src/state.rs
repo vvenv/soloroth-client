@@ -142,6 +142,15 @@ pub struct PendingDestroy {
     pub icon: Option<String>,
 }
 
+/// Character delete armed on the glue screen; the Adapta confirm modal is painted from it, and
+/// accepting calls `DeleteCharacter(index)` (1-based, matching the glue VM's index).
+#[derive(Clone, Debug)]
+pub struct PendingGlueDelete {
+    pub name: String,
+    /// 1-based index passed to the Lua `DeleteCharacter(index)` global.
+    pub index: usize,
+}
+
 /// Open panels / modes.
 #[derive(Clone, Debug)]
 pub struct UiState {
@@ -295,6 +304,8 @@ pub struct UiState {
     pub drag_icon: Option<String>,
     /// Destroy confirm armed by dropping a bag/bank item on empty world.
     pub pending_destroy: Option<PendingDestroy>,
+    /// Character-delete confirm armed on the glue screen (see [`PendingGlueDelete`]).
+    pub pending_glue_delete: Option<PendingGlueDelete>,
     /// Left-button content drag in progress (spell / bag / action).
     pub content_drag: Option<ContentDrag>,
     /// Latest pointer position (host updates each frame; ghost + drop use it).
@@ -679,6 +690,7 @@ impl Default for UiState {
             drag: None,
             drag_icon: None,
             pending_destroy: None,
+            pending_glue_delete: None,
             content_drag: None,
             pointer: None,
             panel_drag: None,

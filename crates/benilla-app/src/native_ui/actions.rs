@@ -97,18 +97,8 @@ pub(super) fn apply(
                 log.push(format!("进入世界：{name}"));
             }
         }
-        Action::GlueDelete => {
-            if let (Some(roster), Some(script)) = (roster, script.as_deref_mut()) {
-                let Some(name) = roster.chars.get(selected).map(|c| c.name.clone()) else {
-                    return false;
-                };
-                // The glue manager owns the delete operation and refreshes the roster on its reply.
-                match script.run(&format!("DeleteCharacter({})", selected + 1)) {
-                    Ok(_) => log.push(format!("删除角色：{name}")),
-                    Err(e) => log.push(format!("删除失败：{e}")),
-                }
-            }
-        }
+        // Action::GlueDelete is intercepted in `ActionSinks::apply` (second-confirm modal);
+        // accepting it calls `DeleteCharacter`. It never reaches this shared path.
         Action::GlueSelect(i) => {
             if let Some(script) = script.as_deref_mut() {
                 let _ = script.run(&format!("SelectCharacter({})", i + 1));
@@ -1508,6 +1498,8 @@ fn apply_modal(
         }
         // Applied in `ActionSinks::apply_cinematic_skip_modal` before this shared path runs.
         ConfirmKind::CinematicSkip => {}
+        // Armed by `Action::GlueDelete` and applied in `ActionSinks::apply_glue_delete_modal`.
+        ConfirmKind::DeleteCharacter => {}
     }
 }
 

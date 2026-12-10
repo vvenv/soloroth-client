@@ -629,6 +629,8 @@ pub enum ConfirmKind {
     DeathXpLoss,
     /// Stock `GlueDialog` (status / confirm) mirrored into the Adapta modal on glue screens.
     GlueDialog,
+    /// Second confirmation before calling `DeleteCharacter(index)` on the glue character list.
+    DeleteCharacter,
     /// Confirm skipping a playing in-world cinematic (ESC during the race intro / a scene fly-by).
     CinematicSkip,
 }

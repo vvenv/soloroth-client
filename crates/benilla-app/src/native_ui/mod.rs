@@ -406,6 +406,23 @@ impl ActionSinks<'_> {
         if self.apply_cinematic_skip_modal(&action) {
             return false;
         }
+        if self.apply_glue_delete_modal(&action, state) {
+            return false;
+        }
+        // Delete is destructive: arm the second-confirm modal instead of deleting directly.
+        // Accepting it calls `DeleteCharacter` (handled in `apply_glue_delete_modal` above).
+        if let Action::GlueDelete = action {
+            let name = self
+                .roster
+                .as_deref()
+                .and_then(|r| r.chars.get(selected).map(|c| c.name.clone()))
+                .unwrap_or_default();
+            state.pending_glue_delete = Some(soloroth_ui::state::PendingGlueDelete {
+                name,
+                index: selected + 1,
+            });
+            return false;
+        }
         if matches!(
             action,
             Action::GlueCreate | Action::GlueSyncCreate
@@ -579,6 +596,39 @@ impl ActionSinks<'_> {
             self.log.push("继续播放过场动画".into());
         }
         self.cine_skip.0 = false;
+        true
+    }
+
+    /// Glue character-delete second confirm: accepting calls `DeleteCharacter(index)` (the glue
+    /// manager then shows its own status dialog and refreshes the roster); decline just clears the
+    /// arm. Returns true when the modal kind was `DeleteCharacter` so the caller skips the shared
+    /// modal path.
+    fn apply_glue_delete_modal(&mut self, action: &Action, state: &mut UiState) -> bool {
+        let accept = match action {
+            Action::ModalAccept => true,
+            Action::ModalDecline => false,
+            _ => return false,
+        };
+        let Some(soloroth_ui::snapshot::ConfirmKind::DeleteCharacter) =
+            self.frame_snap.0.modal.as_ref().map(|m| m.kind.clone())
+        else {
+            return false;
+        };
+        let Some(p) = state.pending_glue_delete.take() else {
+            return true;
+        };
+        if accept {
+            if let Some(script) = self.script.as_deref_mut() {
+                match script.run(&format!("DeleteCharacter({})", p.index)) {
+                    Ok(_) => self.log.push(format!("删除角色：{}", p.name)),
+                    Err(e) => self.log.push(format!("删除失败：{e}")),
+                }
+            } else {
+                self.log.push("删除失败：脚本未就绪".into());
+            }
+        } else {
+            self.log.push("取消删除".into());
+        }
         true
     }
 }
@@ -1182,6 +1232,32 @@ fn fill_destroy_modal(snap: &mut soloroth_ui::snapshot::Snapshot, state: &UiStat
     });
 }
 
+/// Second confirmation before deleting a glue character: `Action::GlueDelete` arms
+/// [`UiState::pending_glue_delete`]; accepting calls the glue VM's `DeleteCharacter(index)`.
+fn fill_glue_delete_modal(snap: &mut soloroth_ui::snapshot::Snapshot, state: &UiState) {
+    if snap.modal.is_some() {
+        return;
+    }
+    let Some(p) = state.pending_glue_delete.as_ref() else {
+        return;
+    };
+    let name = if p.name.is_empty() {
+        "该角色".to_string()
+    } else {
+        p.name.clone()
+    };
+    snap.modal = Some(soloroth_ui::snapshot::ConfirmDialogSnap {
+        kind: soloroth_ui::snapshot::ConfirmKind::DeleteCharacter,
+        title: "删除角色".into(),
+        body: format!("确定要删除角色「{name}」吗？删除后无法恢复。"),
+        ok: "删除".into(),
+        cancel: Some("取消".into()),
+        alt: None,
+        icon: None,
+        ok_enabled: true,
+    });
+}
+
 /// Native ESC-confirm to skip a playing in-world cinematic (race intro / a scene fly-by). The
 /// dialog is opened by [`native_keys`] on ESC and applied in `ActionSinks::apply`; this only
 /// keeps it on screen while the shot plays, and drops it if the cinematic ends on its own.
@@ -1522,6 +1598,7 @@ fn native_paint(
         state.0.map_continent,
     );
     fill_destroy_modal(&mut snap, &state.0);
+    fill_glue_delete_modal(&mut snap, &state.0);
     fill_cinematic_skip_modal(&mut snap, out.cine.as_deref(), &mut out.cine_skip);
     if mode == Mode::Glue && !snap.chars.is_empty() && state.0.glue_selected >= snap.chars.len() {
         state.0.glue_selected = snap.selected_char.min(snap.chars.len() - 1);
