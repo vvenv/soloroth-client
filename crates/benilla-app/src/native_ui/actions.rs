@@ -972,32 +972,34 @@ fn feat(
     }
     if (phit::GM_QUICK_CMD.0..phit::GM_QUICK_CMD.0 + 8).contains(&raw) {
         const COMMANDS: [&str; 8] = [
-            ".gm on", ".cheat god on", ".cheat fly on", ".cheat waterwalk on",
-            ".gm off", ".cheat god off", ".cheat fly off", ".cheat waterwalk off",
+            ".gm on",
+            ".cheat god on",
+            ".cheat fly on",
+            ".cheat waterwalk on",
+            ".gm off",
+            ".cheat god off",
+            ".cheat fly off",
+            ".cheat waterwalk off",
         ];
         say(commands, log, COMMANDS[(raw - phit::GM_QUICK_CMD.0) as usize]);
         return;
     }
     if (phit::GM_QUICK.0 + 4..phit::GM_QUICK.0 + 6).contains(&raw) {
-        let i = [11usize, 25][(raw - phit::GM_QUICK.0 - 4) as usize];
-        if let Some(b) = product::GM_BTNS.get(i) { say(commands, log, b.cmd); }
+        let cmd = if raw == phit::GM_QUICK.0 + 4 {
+            match player_target_name(frame_snap) {
+                Some(name) => format!(".revive {name}"),
+                None => ".revive".to_string(),
+            }
+        } else {
+            ".die".to_string()
+        };
+        say(commands, log, &cmd);
         return;
     }
     if (phit::GM.0..phit::GM.0 + product::GM_BTNS.len() as u32).contains(&raw) {
         let i = (raw - phit::GM.0) as usize;
         if let Some(b) = product::GM_BTNS.get(i) {
-            // `.revive` 不带名字时只作用于"服务器认为的当前选中玩家"；客户端的 target 同步没落到
-            // 服务器 SelectionGuid 上时就会报「找不到玩家！」。目标确实是玩家（class/race 非 0）时
-            // 直接把名字带上，绕开这一跳；否则保持原命令（作用自己）。
-            let cmd = if b.cmd == ".revive" {
-                match player_target_name(frame_snap) {
-                    Some(name) => format!(".revive {name}"),
-                    None => b.cmd.to_string(),
-                }
-            } else {
-                b.cmd.to_string()
-            };
-            say(commands, log, &cmd);
+            say(commands, log, b.cmd);
         }
         return;
     }

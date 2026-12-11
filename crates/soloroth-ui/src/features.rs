@@ -72,7 +72,7 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 }
 
 fn paint_gm_quickbar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
-    // Common GM actions stay one click away in a compact left-edge icon column.
+    // Common GM actions stay one click away in a compact right-edge icon column.
     const QUICK: [&str; 6] = [
         "INV_Misc_Wrench_01",
         "Spell_Shadow_DeathPact",
@@ -83,8 +83,10 @@ fn paint_gm_quickbar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     ];
     let size = hud::action_metrics().2;
     let gap = 2.0;
-    let x = 6.0;
-    let y = (snap.screen_h - (QUICK.len() as f32 * size + (QUICK.len() - 1) as f32 * gap) * 0.5).max(8.0);
+    let x = (snap.screen_w - size - 6.0).max(6.0);
+    let y = (snap.screen_h
+        - (QUICK.len() as f32 * size + (QUICK.len() - 1) as f32 * gap) * 0.5)
+        .max(8.0);
     for (i, icon) in QUICK.iter().enumerate() {
         let rect = Rect::new(x, y + i as f32 * (size + gap), size, size);
         let hid = HitId(phit::GM_QUICK.0 + i as u32);

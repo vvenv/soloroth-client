@@ -20,7 +20,7 @@ pub mod hit {
     pub const BOTS: HitId = HitId(2000);
     pub const FARM: HitId = HitId(2020);
     pub const GM: HitId = HitId(2040);
-    /// Six always-visible GM quick actions on the left edge.
+    /// Six always-visible GM quick actions on the right edge.
     pub const GM_QUICK: HitId = HitId(2080);
     /// On/off command payloads for the four quick toggles (four on, then four off).
     pub const GM_QUICK_CMD: HitId = HitId(2090);

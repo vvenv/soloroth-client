@@ -255,7 +255,7 @@ pub struct UiState {
     pub companions_open: bool,
     pub achievements_open: bool,
     pub gm_open: bool,
-    /// Last requested values for the four left-edge GM toggles, in toolbar order.
+    /// Last requested values for the four right-edge GM toggles, in toolbar order.
     pub gm_quick_enabled: [bool; 4],
     /// Per-panel page offsets for stacked list panels — see [`ListOffsets`].
     pub list_offsets: ListOffsets,

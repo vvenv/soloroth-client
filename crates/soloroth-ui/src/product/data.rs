@@ -298,18 +298,10 @@ pub const COMPANIONS: &[Companion] = &[
 #[derive(Clone, Copy, Debug)]
 pub struct GmBtn { pub zh: &'static str, pub cmd: &'static str }
 pub const GM_BTNS: &[GmBtn] = &[
-    GmBtn { zh: "开 GM", cmd: ".gm on" },
-    GmBtn { zh: "关 GM", cmd: ".gm off" },
     GmBtn { zh: "隐身", cmd: ".gm visible off" },
     GmBtn { zh: "现身", cmd: ".gm visible on" },
-    GmBtn { zh: "无敌开", cmd: ".cheat god on" },
-    GmBtn { zh: "无敌关", cmd: ".cheat god off" },
-    GmBtn { zh: "飞行开", cmd: ".cheat fly on" },
-    GmBtn { zh: "飞行关", cmd: ".cheat fly off" },
-    GmBtn { zh: "水上行走", cmd: ".cheat waterwalk on" },
     GmBtn { zh: "全飞行点", cmd: ".taxicheat on" },
     GmBtn { zh: "全地图", cmd: ".explorecheat on" },
-    GmBtn { zh: "复活", cmd: ".revive" },
     GmBtn { zh: "脱卡", cmd: ".unstuck" },
     GmBtn { zh: "修理", cmd: ".repairitems" },
     GmBtn { zh: "满技能", cmd: ".maxskill" },
@@ -324,7 +316,6 @@ pub const GM_BTNS: &[GmBtn] = &[
     GmBtn { zh: "+100金", cmd: ".modify money 1000000" },
     GmBtn { zh: "+1级", cmd: ".levelup 1" },
     GmBtn { zh: "+5级", cmd: ".levelup 5" },
-    GmBtn { zh: "杀死", cmd: ".die" },
     GmBtn { zh: "坐标", cmd: ".gps" },
     GmBtn { zh: "召回", cmd: ".recall" },
 ];
@@ -333,11 +324,11 @@ pub const GM_BTNS: &[GmBtn] = &[
 #[derive(Clone, Copy, Debug)]
 pub struct GmSection { pub zh: &'static str, pub start: usize, pub end: usize }
 pub const GM_SECTIONS: &[GmSection] = &[
-    GmSection { zh: "常规", start: 0, end: 4 },
-    GmSection { zh: "作弊", start: 4, end: 11 },
-    GmSection { zh: "角色", start: 11, end: 18 },
-    GmSection { zh: "速率", start: 18, end: 25 },
-    GmSection { zh: "杂项", start: 25, end: 28 },
+    GmSection { zh: "常规", start: 0, end: 2 },
+    GmSection { zh: "作弊", start: 2, end: 4 },
+    GmSection { zh: "角色", start: 4, end: 10 },
+    GmSection { zh: "速率", start: 10, end: 17 },
+    GmSection { zh: "杂项", start: 17, end: 19 },
 ];
 
 #[derive(Clone, Copy, Debug)]
