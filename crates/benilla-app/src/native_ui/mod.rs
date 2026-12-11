@@ -3068,10 +3068,10 @@ fn fill_map_click_uv(state: &mut soloroth_ui::state::UiState, x: f32, y: f32) {
     }
 }
 
-/// Convert a left-click on the minimap tile into a world point on the current map and store it
-/// (with the screen anchor) so soloroth-ui can paint the confirm icon. Inverts the blip
-/// world→screen transform the minimap renderer uses: screen = center + ((wy - Y)·k, (wx - X)·k)
-/// with k = (side/2)/radius, so X = wx - (y - cy)/k and Y = wy - (x - cx)/k (1/k = 2·radius/side).
+/// Convert a left-click on the minimap tile into a world point on the current map and stage it
+/// for `input::click_snap`, which teleports immediately. Inverts the blip world→screen transform
+/// the minimap renderer uses: screen = center + ((wy - Y)·k, (wx - X)·k) with k = (side/2)/radius,
+/// so X = wx - (y - cy)/k and Y = wy - (x - cx)/k (1/k = 2·radius/side).
 fn fill_minimap_tele(
     state: &mut soloroth_ui::state::UiState,
     x: f32,
@@ -3095,7 +3095,6 @@ fn fill_minimap_tele(
     let world_y = snap.pos_y - (x - cx) / k;
     state.minimap_tele = Some(soloroth_ui::state::MinimapTele {
         world: (world_x, world_y),
-        anchor: (x, y),
     });
 }
 

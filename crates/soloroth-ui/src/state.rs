@@ -129,14 +129,12 @@ pub struct MapMenu {
     pub uv: Option<(f32, f32)>,
 }
 
-/// Minimap teleport marker: a world point picked by left-clicking the minimap, with the screen
-/// point the confirm icon is centered on. Cleared on teleport, Esc, or any other click.
+/// Minimap teleport target: a world point picked by left-clicking the minimap. The host fills it
+/// immediately before `input::click_snap`, so the click teleports in one step.
 #[derive(Clone, Debug)]
 pub struct MinimapTele {
     /// Target WoW world `(x, y)` on the current map (host-computed from the click).
     pub world: (f32, f32),
-    /// Screen point clicked — the icon seats here.
-    pub anchor: (f32, f32),
 }
 
 /// Bag/bank item held for a destroy confirm (native `DELETE_ITEM` stand-in).
@@ -181,7 +179,7 @@ pub struct UiState {
     pub unit_menu: Option<UnitMenu>,
     /// World-map right-click menu.
     pub map_menu: Option<MapMenu>,
-    /// Minimap teleport marker (icon → `.go xy`); set by the host on a minimap click.
+    /// Minimap teleport target; set by the host on a minimap click and consumed immediately.
     pub minimap_tele: Option<MinimapTele>,
     /// Skills panel scroll offset (rows).
     pub skills_offset: usize,
