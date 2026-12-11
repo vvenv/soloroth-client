@@ -11,7 +11,7 @@ pub use achievements_data::{AchCat, AchCrit, AchRow, ACH_CATS, ACH_LEVEL, ACH_RO
 pub use atlas_loot::{loot_for_line, AtlasDrop};
 pub use atlas_maps::{atlas_by_key, atlas_for_dungeon_zh, AtlasLine, AtlasMap, ATLAS_MAPS};
 pub use data::*;
-pub use items_catalog::{CatalogItem, UsableMe};
+pub use items_catalog::{CatalogItem, FilterOption, ItemFilter, UsableMe};
 
 /// Hit id bases for clickable product rows (keep clear of `state::id`).
 pub mod hit {
@@ -60,6 +60,12 @@ pub mod hit {
     pub const ITEM_USABLE: HitId = HitId(2555);
     pub const ITEM_FAV_ONLY: HitId = HitId(2556);
     pub const ITEM_CLEAR: HitId = HitId(2557);
+    pub const ITEM_FILTER_QUALITY: HitId = HitId(2624);
+    pub const ITEM_FILTER_CLASS: HitId = HitId(2625);
+    pub const ITEM_FILTER_SUBCLASS: HitId = HitId(2626);
+    pub const ITEM_FILTER_SLOT: HitId = HitId(2627);
+    /// Rows of the currently open item-filter dropdown (up to 32).
+    pub const ITEM_FILTER_OPTION: HitId = HitId(2640);
     pub const COMP: HitId = HitId(2700);
     pub const ACH_CAT_BASE: HitId = HitId(2910);
     /// Visible achievement list cells (up to 16).

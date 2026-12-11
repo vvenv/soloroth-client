@@ -4,7 +4,7 @@ use crate::hud;
 use crate::product::{self, hit as phit};
 use crate::quad::{Align, Frame, HitId, Rect};
 use crate::snapshot::Snapshot;
-use crate::state::{id, UiState};
+use crate::state::{id, ItemFilterMenu, UiState};
 use crate::tokens;
 
 const Z: u32 = 180;
@@ -820,8 +820,8 @@ fn paint_tele(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let _ = snap;
 }
 
-/// Visible item-search rows (list_row pitch in the fixed 520 shell).
-pub const ITEMS_VISIBLE: usize = 9;
+/// Visible item-search rows (list_row pitch in the fixed 520 shell, below two toolbar rows).
+pub const ITEMS_VISIBLE: usize = 8;
 
 fn paint_items(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const VIS: usize = ITEMS_VISIBLE;
@@ -910,10 +910,67 @@ fn paint_items(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         "收藏",
         state.item_fav_only,
     );
+
+    const FILTER_GAP: f32 = 6.0;
+    let filter_y = y_bar + bar_h + 6.0;
+    let filter_w = (r.w - 24.0 - FILTER_GAP * 3.0) / 4.0;
+    let filter_rect = |i: usize| {
+        Rect::new(
+            r.x + 12.0 + i as f32 * (filter_w + FILTER_GAP),
+            filter_y,
+            filter_w,
+            24.0,
+        )
+    };
+    let subclass_options = product::items_catalog::subclass_options(state.item_filter.class);
+    paint_item_filter(
+        frame,
+        state,
+        snap,
+        filter_rect(0),
+        phit::ITEM_FILTER_QUALITY,
+        ItemFilterMenu::Quality,
+        &product::items_catalog::QUALITY_OPTIONS,
+        state.item_filter.quality,
+        true,
+    );
+    paint_item_filter(
+        frame,
+        state,
+        snap,
+        filter_rect(1),
+        phit::ITEM_FILTER_CLASS,
+        ItemFilterMenu::Class,
+        &product::items_catalog::CLASS_OPTIONS,
+        state.item_filter.class,
+        true,
+    );
+    paint_item_filter(
+        frame,
+        state,
+        snap,
+        filter_rect(2),
+        phit::ITEM_FILTER_SUBCLASS,
+        ItemFilterMenu::Subclass,
+        &subclass_options,
+        state.item_filter.subclass,
+        state.item_filter.class.is_some(),
+    );
+    paint_item_filter(
+        frame,
+        state,
+        snap,
+        filter_rect(3),
+        phit::ITEM_FILTER_SLOT,
+        ItemFilterMenu::Slot,
+        &product::items_catalog::SLOT_OPTIONS,
+        state.item_filter.slot,
+        true,
+    );
     pager(frame, state, r);
 
     let status = if total == 0 {
-        if state.item_query.trim().is_empty() {
+        if state.item_query.trim().is_empty() && !state.item_filter.is_active() {
             None
         } else {
             Some("没有匹配".to_string())
@@ -942,7 +999,7 @@ fn paint_items(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             continue;
         };
         let hid = HitId(phit::ITEM_RESULT.0 + j as u32);
-        let yr = r.y + 70.0 + j as f32 * ROW_H;
+        let yr = r.y + 100.0 + j as f32 * ROW_H;
         let row_r = Rect::new(r.x + 12.0, yr, r.w - 24.0, ROW_H - 4.0);
         let hover = state.hover == Some(hid);
         let border = if hover {
@@ -999,6 +1056,102 @@ fn paint_items(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
             rect: row_r,
             z: state.panel_paint_z + 6,
         });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_item_filter(
+    frame: &mut Frame,
+    state: &UiState,
+    snap: &Snapshot,
+    rect: Rect,
+    hid: HitId,
+    menu: ItemFilterMenu,
+    options: &[product::FilterOption],
+    selected: Option<u8>,
+    enabled: bool,
+) {
+    let open = state.item_filter_menu == Some(menu);
+    let hover = state.hovering(hid, rect);
+    frame.backdrop(
+        rect.inset(tokens::UF_BORDER),
+        state.panel_paint_z + 4,
+        tokens::SLOT,
+        if open || hover {
+            tokens::HOVER
+        } else {
+            tokens::BORDER
+        },
+        tokens::UF_BORDER,
+    );
+    let label = options
+        .iter()
+        .find(|o| o.id == selected)
+        .or_else(|| options.first())
+        .map_or("", |o| o.label);
+    frame.label(
+        Rect::new(rect.x + 6.0, rect.y, rect.w - 24.0, rect.h),
+        state.panel_paint_z + 6,
+        label,
+        11.0,
+        if enabled {
+            tokens::TEXT
+        } else {
+            tokens::TEXT_DIM
+        },
+        Align::Left,
+    );
+    frame.label(
+        Rect::new(rect.right() - 17.0, rect.y, 12.0, rect.h),
+        state.panel_paint_z + 6,
+        if open { "▴" } else { "▾" },
+        10.0,
+        tokens::TEXT_DIM,
+        Align::Center,
+    );
+    frame.hits.push(crate::quad::Hit {
+        id: hid,
+        rect,
+        z: state.panel_paint_z + 7,
+    });
+
+    if open {
+        paint_item_filter_popup(frame, state, snap, rect, options, selected);
+    }
+}
+
+fn paint_item_filter_popup(
+    frame: &mut Frame,
+    state: &UiState,
+    snap: &Snapshot,
+    anchor: Rect,
+    options: &[product::FilterOption],
+    selected: Option<u8>,
+) {
+    const ROW_H: f32 = 22.0;
+    const PAD: f32 = 4.0;
+    let w = anchor.w.max(128.0);
+    let h = PAD * 2.0 + options.len() as f32 * ROW_H;
+    let x = anchor.x.clamp(4.0, (snap.screen_w - w - 4.0).max(4.0));
+    let mut y = anchor.bottom() + 4.0;
+    if y + h > snap.screen_h - 4.0 {
+        y = (anchor.y - h - 4.0).max(4.0);
+    }
+    let popup = Rect::new(x, y, w, h);
+    let z = crate::state::Z_POPUP;
+    frame.backdrop_shadow(popup, z, tokens::UF_BORDER);
+    frame.backdrop(
+        popup,
+        z + 1,
+        tokens::PANEL,
+        tokens::BORDER,
+        tokens::UF_BORDER,
+    );
+    for (i, option) in options.iter().enumerate() {
+        let row = Rect::new(x + PAD, y + PAD + i as f32 * ROW_H, w - PAD * 2.0, ROW_H);
+        let hid = HitId(phit::ITEM_FILTER_OPTION.0 + i as u32);
+        let hover = state.hovering(hid, row);
+        frame.button(hid, row, z + 3, option.label, hover || option.id == selected);
     }
 }
 

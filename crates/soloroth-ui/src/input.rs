@@ -4,8 +4,8 @@ use crate::product::{self, hit as phit};
 use crate::quad::{Frame, HitId, Rect};
 use crate::snapshot::{CraftRow, Snapshot};
 use crate::state::{
-    action_ui_to_wire, id, ContentDrag, DragPayload, MapMenu, PanelDrag, PendingDestroy, UiState,
-    UnitMenu, UnitMenuKind,
+    action_ui_to_wire, id, ContentDrag, DragPayload, ItemFilterMenu, MapMenu, PanelDrag,
+    PendingDestroy, UiState, UnitMenu, UnitMenuKind,
 };
 
 // HitId patterns below match the const ids in `state::id`.
@@ -605,6 +605,18 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
     {
         state.farm_open = false;
     }
+    if state.item_filter_menu.is_some()
+        && !matches!(
+            id,
+            phit::ITEM_FILTER_QUALITY
+                | phit::ITEM_FILTER_CLASS
+                | phit::ITEM_FILTER_SUBCLASS
+                | phit::ITEM_FILTER_SLOT
+        )
+        && !(phit::ITEM_FILTER_OPTION.0..phit::ITEM_FILTER_OPTION.0 + 32).contains(&id.0)
+    {
+        state.item_filter_menu = None;
+    }
     match id {
         id::MODAL_ACCEPT => Action::ModalAccept,
         id::MODAL_DECLINE => Action::ModalDecline,
@@ -1104,6 +1116,25 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             state.list_offset = 0;
             invalidate_item_hits(state);
             Action::None
+        }
+        id if id == phit::ITEM_FILTER_QUALITY => {
+            toggle_item_filter_menu(state, ItemFilterMenu::Quality);
+            Action::None
+        }
+        id if id == phit::ITEM_FILTER_CLASS => {
+            toggle_item_filter_menu(state, ItemFilterMenu::Class);
+            Action::None
+        }
+        id if id == phit::ITEM_FILTER_SUBCLASS => {
+            toggle_item_filter_menu(state, ItemFilterMenu::Subclass);
+            Action::None
+        }
+        id if id == phit::ITEM_FILTER_SLOT => {
+            toggle_item_filter_menu(state, ItemFilterMenu::Slot);
+            Action::None
+        }
+        HitId(v) if (phit::ITEM_FILTER_OPTION.0..phit::ITEM_FILTER_OPTION.0 + 32).contains(&v) => {
+            select_item_filter_option(state, (v - phit::ITEM_FILTER_OPTION.0) as usize)
         }
         HitId(v) if (phit::ITEM_RESULT.0..phit::ITEM_RESULT.0 + 32).contains(&v) => {
             let i = (v - phit::ITEM_RESULT.0) as usize + items_list_offset(state);
@@ -2787,6 +2818,51 @@ pub fn tele_submit(state: &mut UiState) -> Action {
     Action::None
 }
 
+fn toggle_item_filter_menu(state: &mut UiState, menu: ItemFilterMenu) {
+    if menu == ItemFilterMenu::Subclass && state.item_filter.class.is_none() {
+        state.item_filter_menu = None;
+        return;
+    }
+    state.item_filter_menu = if state.item_filter_menu == Some(menu) {
+        None
+    } else {
+        Some(menu)
+    };
+}
+
+fn select_item_filter_option(state: &mut UiState, index: usize) -> Action {
+    let Some(menu) = state.item_filter_menu else {
+        return Action::None;
+    };
+    let options = match menu {
+        ItemFilterMenu::Quality => product::items_catalog::QUALITY_OPTIONS.to_vec(),
+        ItemFilterMenu::Class => product::items_catalog::CLASS_OPTIONS.to_vec(),
+        ItemFilterMenu::Subclass => {
+            product::items_catalog::subclass_options(state.item_filter.class)
+        }
+        ItemFilterMenu::Slot => product::items_catalog::SLOT_OPTIONS.to_vec(),
+    };
+    let Some(option) = options.get(index).copied() else {
+        return Action::None;
+    };
+    match menu {
+        ItemFilterMenu::Quality => state.item_filter.quality = option.id,
+        ItemFilterMenu::Class => {
+            if state.item_filter.class != option.id {
+                state.item_filter.class = option.id;
+                state.item_filter.subclass = None;
+                state.item_filter.slot = None;
+            }
+        }
+        ItemFilterMenu::Subclass => state.item_filter.subclass = option.id,
+        ItemFilterMenu::Slot => state.item_filter.slot = option.id,
+    }
+    state.item_filter_menu = None;
+    state.list_offset = 0;
+    invalidate_item_hits(state);
+    Action::None
+}
+
 fn item_add_at(state: &mut UiState, index: usize) -> Action {
     let Some(&entry) = state.item_hits.get(index) else {
         return Action::None;
@@ -2811,13 +2887,14 @@ pub fn refresh_item_hits(state: &mut UiState, me: Option<crate::product::UsableM
         return;
     }
     let q = state.item_query.trim();
-    let mut hits: Vec<u32> = if q.is_empty() {
+    let filter = state.item_filter;
+    let mut hits: Vec<u32> = if q.is_empty() && !filter.is_active() {
         crate::product::items_catalog::base_list(&state.item_fav, &state.item_recent)
             .into_iter()
             .map(|i| i.entry)
             .collect()
     } else {
-        crate::product::items_catalog::search(q, usable, 400)
+        crate::product::items_catalog::search(q, usable, filter, 400)
             .into_iter()
             .map(|i| i.entry)
             .collect()
@@ -2835,6 +2912,7 @@ fn item_hits_fingerprint(state: &UiState, me: Option<crate::product::UsableMe>) 
     state.item_query.hash(&mut h);
     state.item_usable.hash(&mut h);
     state.item_fav_only.hash(&mut h);
+    state.item_filter.hash(&mut h);
     state.item_fav.hash(&mut h);
     state.item_recent.hash(&mut h);
     match me {
@@ -2895,12 +2973,14 @@ pub fn item_submit(state: &mut UiState) -> Action {
     if state.item_hits.len() == 1 {
         return item_add_at(state, 0);
     }
+    if !state.item_filter.is_active() {
     if let Some(it) = crate::product::items_catalog::resolve_one(&state.item_query) {
         remember_recent(state, it.entry);
         return Action::AddItem {
             entry: it.entry,
             count: 1,
         };
+    }
     }
     Action::None
 }
@@ -2998,6 +3078,10 @@ pub fn key_snap(state: &mut UiState, key: &str, snap: &Snapshot) -> Action {
             }
             if state.unit_menu.is_some() {
                 state.unit_menu = None;
+                return Action::None;
+            }
+            if state.item_filter_menu.is_some() {
+                state.item_filter_menu = None;
                 return Action::None;
             }
             if state.chat_open {
@@ -3358,6 +3442,67 @@ mod minimap_tele_tests {
             None
         );
         assert!(state.minimap_tele.is_none());
+    }
+}
+
+#[cfg(test)]
+mod item_filter_tests {
+    use super::*;
+
+    #[test]
+    fn type_changes_clear_dependent_subclass_and_slot() {
+        let mut state = UiState::default();
+        state.items_open = true;
+        click(&mut state, phit::ITEM_FILTER_CLASS);
+        assert_eq!(state.item_filter_menu, Some(ItemFilterMenu::Class));
+        click(&mut state, HitId(phit::ITEM_FILTER_OPTION.0 + 3));
+        assert_eq!(state.item_filter.class, Some(2));
+        assert_eq!(state.item_filter_menu, None);
+
+        assert_eq!(click(&mut state, phit::ITEM_FILTER_SUBCLASS), Action::None);
+        let options = product::items_catalog::subclass_options(Some(2));
+        let index = options.iter().position(|o| o.id == Some(7)).unwrap();
+        click(&mut state, HitId(phit::ITEM_FILTER_OPTION.0 + index as u32));
+        assert_eq!(state.item_filter.subclass, Some(7));
+
+        click(&mut state, phit::ITEM_FILTER_SLOT);
+        click(&mut state, HitId(phit::ITEM_FILTER_OPTION.0 + 1));
+        assert_eq!(state.item_filter.slot, Some(1));
+
+        click(&mut state, phit::ITEM_FILTER_CLASS);
+        click(&mut state, HitId(phit::ITEM_FILTER_OPTION.0 + 4));
+        assert_eq!(state.item_filter.class, Some(4));
+        assert_eq!(state.item_filter.subclass, None);
+        assert_eq!(state.item_filter.slot, None);
+    }
+
+    #[test]
+    fn selecting_quality_refreshes_an_empty_query() {
+        let mut state = UiState::default();
+        state.items_open = true;
+        state.item_usable = false;
+        refresh_item_hits(&mut state, None);
+        assert!(state.item_hits.is_empty());
+
+        click(&mut state, phit::ITEM_FILTER_QUALITY);
+        click(&mut state, HitId(phit::ITEM_FILTER_OPTION.0 + 5));
+        refresh_item_hits(&mut state, None);
+        assert_eq!(state.item_filter.quality, Some(4));
+        assert!(!state.item_hits.is_empty());
+        assert!(state.item_hits.iter().all(|&entry| {
+            product::items_catalog::get(entry).is_some_and(|item| item.quality == 4)
+        }));
+    }
+
+    #[test]
+    fn escape_closes_only_the_dropdown() {
+        let mut state = UiState::default();
+        state.items_open = true;
+        click(&mut state, phit::ITEM_FILTER_CLASS);
+        assert_eq!(state.item_filter_menu, Some(ItemFilterMenu::Class));
+        assert_eq!(key(&mut state, "Escape"), Action::None);
+        assert_eq!(state.item_filter_menu, None);
+        assert!(state.items_open);
     }
 }
 

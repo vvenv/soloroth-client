@@ -6,6 +6,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::quad::{HitId, Rect};
 
+/// Which item-search filter dropdown is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemFilterMenu {
+    Quality,
+    Class,
+    Subclass,
+    Slot,
+}
+
 /// Minimal drag payload for bag / spell / equip / action-bar moves (host completes wire).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragPayload {
@@ -239,6 +248,10 @@ pub struct UiState {
     pub item_usable: bool,
     /// Only show favourites in the result list.
     pub item_fav_only: bool,
+    /// Quality / type / subtype / equipment-slot filters.
+    pub item_filter: crate::product::ItemFilter,
+    /// Currently open filter dropdown; only one can be open at a time.
+    pub item_filter_menu: Option<ItemFilterMenu>,
     /// Favourite item entries (persisted by the host).
     pub item_fav: Vec<u32>,
     /// Recently added item entries (persisted by the host).
@@ -535,6 +548,7 @@ impl UiState {
             "items" => {
                 self.items_open = false;
                 self.item_search_focus = false;
+                self.item_filter_menu = None;
             }
             "companions" => self.companions_open = false,
             "achievements" => {
@@ -584,6 +598,7 @@ impl UiState {
         self.list_offset = 0;
         self.keybind_listen = None;
         self.item_search_focus = false;
+        self.item_filter_menu = None;
         self.tele_search_focus = false;
         self.dungeon_map_tab = false;
         self.atlas_line = None;
@@ -652,6 +667,8 @@ impl Default for UiState {
             item_search_focus: false,
             item_usable: true,
             item_fav_only: false,
+            item_filter: crate::product::ItemFilter::default(),
+            item_filter_menu: None,
             item_fav: Vec::new(),
             item_recent: Vec::new(),
             item_hits: Vec::new(),
