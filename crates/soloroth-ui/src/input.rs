@@ -1256,6 +1256,15 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         // Achievement rows: hover tip only (no click expand).
         HitId(v) if (phit::ACH_ROW_BASE.0..phit::ACH_ROW_BASE.0 + 16).contains(&v) => Action::None,
+        HitId(v) if (phit::GM_QUICK.0..phit::GM_QUICK.0 + 4).contains(&v) => {
+            let i = (v - phit::GM_QUICK.0) as usize;
+            state.gm_quick_enabled[i] = !state.gm_quick_enabled[i];
+            let offset = if state.gm_quick_enabled[i] { 0 } else { 4 };
+            Action::FeatCmd(phit::GM_QUICK_CMD.0 + offset + i as u32)
+        }
+        HitId(v) if (phit::GM_QUICK.0 + 4..phit::GM_QUICK.0 + 6).contains(&v) => {
+            Action::FeatCmd(v)
+        }
         HitId(v) if (phit::SPELL_CAST.0..phit::SPELL_CAST.0 + 32).contains(&v) => {
             let vis = (v - phit::SPELL_CAST.0) as usize;
             let idx = spell_abs_index(state, snap, vis);

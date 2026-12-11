@@ -255,6 +255,8 @@ pub struct UiState {
     pub companions_open: bool,
     pub achievements_open: bool,
     pub gm_open: bool,
+    /// Last requested values for the four left-edge GM toggles, in toolbar order.
+    pub gm_quick_enabled: [bool; 4],
     /// Per-panel page offsets for stacked list panels — see [`ListOffsets`].
     pub list_offsets: ListOffsets,
     /// Companions: false = pets, true = mounts.
@@ -721,6 +723,7 @@ impl Default for UiState {
             companions_open: false,
             achievements_open: false,
             gm_open: false,
+            gm_quick_enabled: [false; 4],
             list_offsets: ListOffsets::default(),
             companion_mounts: false,
             item_query: String::new(),

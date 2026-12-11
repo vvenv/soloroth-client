@@ -73,23 +73,23 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
 
 fn paint_gm_quickbar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     // Common GM actions stay one click away in a compact left-edge icon column.
-    const QUICK: [(&str, &str); 6] = [
-        ("GM 开关", "INV_Misc_Wrench_01"),
-        ("无敌开关", "Spell_Shadow_DeathPact"),
-        ("飞行开关", "Ability_Druid_TravelForm"),
-        ("水上行走开关", "Ability_Mage_FrostArmor"),
-        ("复活", "Spell_Holy_Resurrection"),
-        ("杀死", "Ability_Rogue_FeignDeath"),
+    const QUICK: [&str; 6] = [
+        "INV_Misc_Wrench_01",
+        "Spell_Shadow_DeathPact",
+        "Ability_Druid_TravelForm",
+        "Ability_Mage_FrostArmor",
+        "Spell_Holy_Resurrection",
+        "Ability_Rogue_FeignDeath",
     ];
     let size = hud::action_metrics().2;
     let gap = 2.0;
     let x = 6.0;
     let y = (snap.screen_h - (QUICK.len() as f32 * size + (QUICK.len() - 1) as f32 * gap) * 0.5).max(8.0);
-    for (i, (label, icon)) in QUICK.iter().enumerate() {
+    for (i, icon) in QUICK.iter().enumerate() {
         let rect = Rect::new(x, y + i as f32 * (size + gap), size, size);
         let hid = HitId(phit::GM_QUICK.0 + i as u32);
-        frame.icon_button(hid, rect, Z + 2, icon, state.hover == Some(hid));
-        let _ = label;
+        let active = i < state.gm_quick_enabled.len() && state.gm_quick_enabled[i];
+        frame.icon_button(hid, rect, Z + 2, icon, state.hover == Some(hid) || active);
     }
 }
 

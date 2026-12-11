@@ -126,8 +126,13 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
     use crate::product::hit as phit;
     use crate::state::id;
     if (phit::GM_QUICK.0..phit::GM_QUICK.0 + 6).contains(&id.0) {
-        return Some(["GM 开关", "无敌开关", "飞行开关", "水上行走开关", "复活", "杀死"]
-            [(id.0 - phit::GM_QUICK.0) as usize].to_string());
+        let index = (id.0 - phit::GM_QUICK.0) as usize;
+        let name = ["GM", "无敌", "飞行", "水上行走", "复活", "杀死"][index];
+        return Some(if index < 4 {
+            format!("{name}开关（当前：{}）", if state.gm_quick_enabled[index] { "开" } else { "关" })
+        } else {
+            name.to_string()
+        });
     }
     // Host `enrich_hover_tooltip` fills rich tips into `snap.tooltip` for bags /
     // bank / merchant / equip / items search / craft products / talents, and

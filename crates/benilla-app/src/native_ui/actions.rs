@@ -970,8 +970,16 @@ fn feat(
         }
         return;
     }
-    if (phit::GM_QUICK.0..phit::GM_QUICK.0 + 6).contains(&raw) {
-        let i = [0usize, 4, 6, 8, 11, 25][(raw - phit::GM_QUICK.0) as usize];
+    if (phit::GM_QUICK_CMD.0..phit::GM_QUICK_CMD.0 + 8).contains(&raw) {
+        const COMMANDS: [&str; 8] = [
+            ".gm on", ".cheat god on", ".cheat fly on", ".cheat waterwalk on",
+            ".gm off", ".cheat god off", ".cheat fly off", ".cheat waterwalk off",
+        ];
+        say(commands, log, COMMANDS[(raw - phit::GM_QUICK_CMD.0) as usize]);
+        return;
+    }
+    if (phit::GM_QUICK.0 + 4..phit::GM_QUICK.0 + 6).contains(&raw) {
+        let i = [11usize, 25][(raw - phit::GM_QUICK.0 - 4) as usize];
         if let Some(b) = product::GM_BTNS.get(i) { say(commands, log, b.cmd); }
         return;
     }
