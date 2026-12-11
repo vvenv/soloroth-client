@@ -84,9 +84,8 @@ fn paint_gm_quickbar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
     let size = hud::action_metrics().2;
     let gap = 2.0;
     let x = (snap.screen_w - size - 6.0).max(6.0);
-    let y = (snap.screen_h
-        - (QUICK.len() as f32 * size + (QUICK.len() - 1) as f32 * gap) * 0.5)
-        .max(8.0);
+    let total_h = QUICK.len() as f32 * size + (QUICK.len() - 1) as f32 * gap;
+    let y = ((snap.screen_h - total_h) * 0.5).max(8.0);
     for (i, icon) in QUICK.iter().enumerate() {
         let rect = Rect::new(x, y + i as f32 * (size + gap), size, size);
         let hid = HitId(phit::GM_QUICK.0 + i as u32);
