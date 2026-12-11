@@ -12,6 +12,7 @@ const Z: u32 = 180;
 /// Two equal rows in the bottom-right — character/system, then solo tools.
 /// Slot size matches MultiBarRight (`hud::action_metrics`).
 pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
+    paint_gm_quickbar(frame, state, snap);
     // Esc still opens the game menu; 「菜单」left the strip for 「银行」.
     // Icons must stay distinct at action-bar size: no second coin next to 银行,
     // no second bag next to 背包, no literal seal for 宠物.
@@ -67,6 +68,28 @@ pub fn paint(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     }
     if state.gm_open {
         paint_gm(frame, state, snap);
+    }
+}
+
+fn paint_gm_quickbar(frame: &mut Frame, state: &UiState, snap: &Snapshot) {
+    // Common GM actions stay one click away in a compact left-edge icon column.
+    const QUICK: [(&str, &str); 6] = [
+        ("GM 开关", "INV_Misc_Wrench_01"),
+        ("无敌开关", "Spell_Shadow_DeathPact"),
+        ("飞行开关", "Ability_Druid_TravelForm"),
+        ("水上行走开关", "Ability_Mage_FrostArmor"),
+        ("复活", "Spell_Holy_Resurrection"),
+        ("杀死", "Ability_Rogue_FeignDeath"),
+    ];
+    let size = hud::action_metrics().2;
+    let gap = 2.0;
+    let x = 6.0;
+    let y = (snap.screen_h - (QUICK.len() as f32 * size + (QUICK.len() - 1) as f32 * gap) * 0.5).max(8.0);
+    for (i, (label, icon)) in QUICK.iter().enumerate() {
+        let rect = Rect::new(x, y + i as f32 * (size + gap), size, size);
+        let hid = HitId(phit::GM_QUICK.0 + i as u32);
+        frame.icon_button(hid, rect, Z + 2, icon, state.hover == Some(hid));
+        let _ = label;
     }
 }
 

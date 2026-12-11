@@ -1267,6 +1267,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
                 || (phit::FARM.0..phit::FARM.0 + crate::product::FARM_BTNS.len() as u32)
                     .contains(&v)
                 || (phit::GM.0..phit::GM.0 + crate::product::GM_BTNS.len() as u32).contains(&v)
+                || (phit::GM_QUICK.0..phit::GM_QUICK.0 + 6).contains(&v)
                 || (phit::DUNGEON_GO.0
                     ..phit::DUNGEON_GO.0 + crate::product::DUNGEONS.len() as u32)
                     .contains(&v)

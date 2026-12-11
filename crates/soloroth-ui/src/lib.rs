@@ -125,6 +125,10 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
     let id = state.hover?;
     use crate::product::hit as phit;
     use crate::state::id;
+    if (phit::GM_QUICK.0..phit::GM_QUICK.0 + 6).contains(&id.0) {
+        return Some(["GM 开关", "无敌开关", "飞行开关", "水上行走开关", "复活", "杀死"]
+            [(id.0 - phit::GM_QUICK.0) as usize].to_string());
+    }
     // Host `enrich_hover_tooltip` fills rich tips into `snap.tooltip` for bags /
     // bank / merchant / equip / items search / craft products / talents, and
     // (when options spell tips are on) action-bar spells·items and buff/debuff

@@ -20,6 +20,8 @@ pub mod hit {
     pub const BOTS: HitId = HitId(2000);
     pub const FARM: HitId = HitId(2020);
     pub const GM: HitId = HitId(2040);
+    /// Six always-visible GM quick actions on the left edge.
+    pub const GM_QUICK: HitId = HitId(2080);
     pub const DUNGEON_GO: HitId = HitId(2100);
     pub const DUNGEON_RESET: HitId = HitId(2200);
     pub const DUNGEON_TAB_LIST: HitId = HitId(2290);

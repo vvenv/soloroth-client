@@ -970,6 +970,11 @@ fn feat(
         }
         return;
     }
+    if (phit::GM_QUICK.0..phit::GM_QUICK.0 + 6).contains(&raw) {
+        let i = [0usize, 4, 6, 8, 11, 25][(raw - phit::GM_QUICK.0) as usize];
+        if let Some(b) = product::GM_BTNS.get(i) { say(commands, log, b.cmd); }
+        return;
+    }
     if (phit::GM.0..phit::GM.0 + product::GM_BTNS.len() as u32).contains(&raw) {
         let i = (raw - phit::GM.0) as usize;
         if let Some(b) = product::GM_BTNS.get(i) {
