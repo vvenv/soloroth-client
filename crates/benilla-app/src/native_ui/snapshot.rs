@@ -1456,7 +1456,7 @@ fn fill_craft(snap: &mut Snapshot, src: &SnapSources, store: &ObjectStore) {
                     product_entry: craft_product_entry(d),
                     available: craft_row_available(d, store, &src.objects),
                     num_available,
-                    reagents: format_reagents(d, src.items.as_deref(), store, &src.objects),
+                    reagents: format_reagents(d, src.items.as_deref(), store, &src.objects, ask),
                     difficulty,
                 })
             })
@@ -1512,7 +1512,7 @@ fn fill_craft(snap: &mut Snapshot, src: &SnapSources, store: &ObjectStore) {
                 product_entry,
                 available: craft_row_available(d, store, &src.objects),
                 num_available,
-                reagents: format_reagents(d, src.items.as_deref(), store, &src.objects),
+                reagents: format_reagents(d, src.items.as_deref(), store, &src.objects, ask),
                 difficulty,
             })
         })
@@ -3026,6 +3026,7 @@ fn format_reagents(
     items: Option<&Items>,
     store: &ObjectStore,
     objects: &crate::net::Objects<'_, '_>,
+    ask: Ask<'_>,
 ) -> Vec<CraftReagent> {
     use crate::ui_items::{count_of, InventoryScope};
 
@@ -3034,7 +3035,7 @@ fn format_reagents(
         .filter(|(entry, count)| *entry != 0 && *count != 0)
         .map(|(entry, need)| {
             let name = items
-                .and_then(|it| it.template(*entry, 0, Ask::Read))
+                .and_then(|it| it.template(*entry, 0, ask))
                 .map(|t| t.name.clone())
                 .unwrap_or_else(|| format!("#{entry}"));
             let have = count_of(&store.0, objects, *entry, InventoryScope::DEFAULT);
