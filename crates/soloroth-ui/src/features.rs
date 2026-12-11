@@ -509,10 +509,10 @@ fn paint_dungeon(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const VIS: usize = 14;
     let total = product::DUNGEONS.len();
     let off = state
-        .list_offset
+        .list_offset("dungeon")
         .min(crate::input::page_max_offset(total, VIS));
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("dungeon") != off {
+        state.set_list_offset("dungeon", off);
     }
     let r = shell(
         frame,
@@ -639,8 +639,8 @@ fn paint_tele(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const VIS: usize = 14;
     let total = state.tele_hits.len();
     let off = crate::input::tele_list_offset(state);
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("teleport") != off {
+        state.set_list_offset("teleport", off);
     }
     let r = shell(frame, state, snap, "teleport", "传送", crate::chrome::width::XL, 520.0);
 
@@ -831,8 +831,8 @@ fn paint_items(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     const TEXT_GAP: f32 = crate::chrome::list_row::TEXT_GAP;
     let total = state.item_hits.len();
     let off = crate::input::items_list_offset(state);
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("items") != off {
+        state.set_list_offset("items", off);
     }
     let r = shell(frame, state, snap, "items", "物品", crate::chrome::width::XL, 520.0);
 
@@ -1166,10 +1166,10 @@ fn paint_companions(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         .collect();
     let total = list.len().max(1);
     let off = state
-        .list_offset
+        .list_offset("companions")
         .min(crate::input::page_max_offset(list.len(), VIS));
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("companions") != off {
+        state.set_list_offset("companions", off);
     }
     let r = shell(
         frame,
@@ -1429,10 +1429,10 @@ fn paint_achievements(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         .collect();
     let total = rows.len();
     let off = state
-        .list_offset
+        .list_offset("achievements")
         .min(crate::input::page_max_offset(total, VIS));
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("achievements") != off {
+        state.set_list_offset("achievements", off);
     }
 
     let col_gap = 6.0;

@@ -393,11 +393,13 @@ fn page_panel(state: &mut UiState, key: &str, dir: i32) {
         "dungeon" if state.dungeon_map_tab => cycle_atlas_map(state, dir),
         k if is_paged_panel(k) => {
             let step = page_step_for(k);
-            if dir < 0 {
-                state.list_offset = state.list_offset.saturating_sub(step);
+            let cur = state.list_offset(k);
+            let next = if dir < 0 {
+                cur.saturating_sub(step)
             } else {
-                state.list_offset = state.list_offset.saturating_add(step);
-            }
+                cur.saturating_add(step)
+            };
+            state.set_list_offset(k, next);
         }
         _ => {}
     }
@@ -649,7 +651,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id::TRAINER_ONLY_LEARNABLE => {
             state.trainer_only_learnable = !state.trainer_only_learnable;
-            state.list_offset = 0;
+            state.set_list_offset("trainer", 0);
             Action::None
         }
         id::ESC_RESUME => {
@@ -664,7 +666,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         id::ESC_KEYBIND => {
             state.esc_open = false;
             state.keybind_open = true;
-            state.list_offset = 0;
+            state.set_list_offset("keybind", 0);
             state.keybind_listen = None;
             Action::OpenKeybind
         }
@@ -680,46 +682,41 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id::CMD_BANK | id::BAG_BANK => Action::ToggleBank,
         id::TOGGLE_SPELLBOOK => {
+            // Panels stack: toggle only the spellbook, leave other panels open.
             let on = !state.spellbook_open;
-            state.close_all_panels();
             state.spellbook_open = on;
             state.spell_tab = 0;
-            state.list_offset = 0;
+            state.set_list_offset("spellbook", 0);
             Action::ToggleSpellbook
         }
         id::TOGGLE_CHARACTER => {
             let on = !state.character_open;
-            state.close_all_panels();
             state.character_open = on;
             Action::ToggleCharacter
         }
         id::CHAR_MODEL | id::GLUE_MODEL => Action::None,
         id::TOGGLE_SKILLS => {
             let on = !state.skills_open;
-            state.close_all_panels();
             state.skills_open = on;
             state.skills_offset = 0;
             Action::ToggleSkills
         }
         id::TOGGLE_REPUTATION => {
-            // Leave skills / craft open — same coexistence as GUIDE「可与技能 / 专业窗并存」.
             let on = !state.reputation_open;
             state.reputation_open = on;
             if on {
-                state.list_offset = 0;
+                state.set_list_offset("reputation", 0);
             }
             Action::ToggleReputation
         }
         id::TOGGLE_TALENTS => {
             let on = !state.talents_open;
-            state.close_all_panels();
             state.talents_open = on;
             state.talent_scroll = 0.0;
             Action::ToggleTalents
         }
         id::TOGGLE_MAP => {
             let on = !state.map_open;
-            state.close_all_panels();
             state.map_open = on;
             // Stock WorldMapFrame OnShow → SetMapToCurrentZone.
             if on {
@@ -780,7 +777,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         id::MESSAGE_LOG => Action::None,
         HitId(v) if (id::SPELL_TAB_BASE.0..id::SPELL_TAB_BASE.0 + 16).contains(&v) => {
             state.spell_tab = (v - id::SPELL_TAB_BASE.0) as usize;
-            state.list_offset = 0;
+            state.set_list_offset("spellbook", 0);
             Action::None
         }
         HitId(v) if (id::NEW_SPELL_X_BASE.0..id::NEW_SPELL_X_BASE.0 + 16).contains(&v) => {
@@ -852,12 +849,11 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id::CMD_DUNGEON => {
             let on = !state.dungeon_open;
-            state.close_all_panels();
             state.dungeon_open = on;
             if on && snap.dungeon.active {
                 state.dungeon_map_tab = true;
             }
-            state.list_offset = 0;
+            state.set_list_offset("dungeon", 0);
             Action::OpenDungeon
         }
         id::CMD_BOTS => {
@@ -870,9 +866,8 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id::CMD_TELEPORT => {
             let on = !state.teleport_open;
-            state.close_all_panels();
             state.teleport_open = on;
-            state.list_offset = 0;
+            state.set_list_offset("teleport", 0);
             if on {
                 state.tele_search_focus = true;
                 invalidate_tele_hits(state);
@@ -881,9 +876,8 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id::CMD_ITEMS => {
             let on = !state.items_open;
-            state.close_all_panels();
             state.items_open = on;
-            state.list_offset = 0;
+            state.set_list_offset("items", 0);
             if on {
                 state.item_search_focus = true;
                 invalidate_item_hits(state);
@@ -892,43 +886,40 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id::CMD_COMPANIONS => {
             let on = !state.companions_open;
-            state.close_all_panels();
             state.companions_open = on;
-            state.list_offset = 0;
+            state.set_list_offset("companions", 0);
             Action::OpenCompanions
         }
         id::CMD_ACHIEVE => {
             let on = !state.achievements_open;
-            state.close_all_panels();
             state.achievements_open = on;
             if on {
                 state.ach_cat = 0;
-                state.list_offset = 0;
+                state.set_list_offset("achievements", 0);
             }
             Action::OpenAchievements
         }
         id::CMD_GM => {
             let on = !state.gm_open;
-            state.close_all_panels();
             state.gm_open = on;
             Action::OpenGm
         }
         id::LIST_PREV => {
-            page_panel(state, list_pager_key(state), -1);
+            page_panel(state, &list_pager_key(state), -1);
             Action::ListPrev
         }
         id::LIST_NEXT => {
-            page_panel(state, list_pager_key(state), 1);
+            page_panel(state, &list_pager_key(state), 1);
             Action::ListNext
         }
         id::COMP_TAB_PET => {
             state.companion_mounts = false;
-            state.list_offset = 0;
+            state.set_list_offset("companions", 0);
             Action::CompanionTabPet
         }
         id::COMP_TAB_MOUNT => {
             state.companion_mounts = true;
-            state.list_offset = 0;
+            state.set_list_offset("companions", 0);
             Action::CompanionTabMount
         }
         id::GLUE_ENTER => Action::GlueEnter,
@@ -1042,7 +1033,9 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             Action::BagFilter(f)
         }
         HitId(v) if (id::LOOT_BASE.0..id::LOOT_BASE.0 + 64).contains(&v) => {
-            Action::Loot(v - id::LOOT_BASE.0 + npc_item_list_offset(state, snap.loot.len()) as u32)
+            Action::Loot(
+                v - id::LOOT_BASE.0 + npc_item_list_offset(state, "loot", snap.loot.len()) as u32,
+            )
         }
         // Classic: left-click is PickupMerchantItem (cursor hold → bag slot). Native
         // buy is right-click only (`MerchantFrame.lua`); pickup cursor arc not wired yet.
@@ -1058,7 +1051,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         HitId(v) if (id::GOSSIP_BASE.0..id::GOSSIP_BASE.0 + 32).contains(&v) => {
             // Match paint's clamp — raw list_offset can overshoot after › on a short menu.
             let off = state
-                .list_offset
+                .list_offset("gossip")
                 .min(page_max_offset(snap.gossip.len(), 16));
             Action::Gossip(v - id::GOSSIP_BASE.0 + off as u32)
         }
@@ -1097,20 +1090,20 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id if id == phit::ITEM_CLEAR => {
             state.item_query.clear();
-            state.list_offset = 0;
+            state.set_list_offset("items", 0);
             state.item_search_focus = true;
             invalidate_item_hits(state);
             Action::None
         }
         id if id == phit::ITEM_USABLE => {
             state.item_usable = !state.item_usable;
-            state.list_offset = 0;
+            state.set_list_offset("items", 0);
             invalidate_item_hits(state);
             Action::None
         }
         id if id == phit::ITEM_FAV_ONLY => {
             state.item_fav_only = !state.item_fav_only;
-            state.list_offset = 0;
+            state.set_list_offset("items", 0);
             invalidate_item_hits(state);
             Action::None
         }
@@ -1140,13 +1133,13 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         id if id == phit::DUNGEON_TAB_LIST => {
             state.dungeon_map_tab = false;
             state.atlas_line = None;
-            state.list_offset = 0;
+            state.set_list_offset("dungeon", 0);
             Action::None
         }
         id if id == phit::DUNGEON_TAB_MAP => {
             state.dungeon_map_tab = true;
             state.atlas_line = None;
-            state.list_offset = 0;
+            state.set_list_offset("dungeon", 0);
             Action::None
         }
         id if id == phit::ATLAS_LOOT_BACK => {
@@ -1164,14 +1157,14 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         }
         id if id == phit::TELE_CLEAR => {
             state.tele_query.clear();
-            state.list_offset = 0;
+            state.set_list_offset("teleport", 0);
             state.tele_search_focus = true;
             invalidate_tele_hits(state);
             Action::None
         }
         id if id == phit::TELE_FAV_ONLY => {
             state.tele_fav_only = !state.tele_fav_only;
-            state.list_offset = 0;
+            state.set_list_offset("teleport", 0);
             invalidate_tele_hits(state);
             Action::None
         }
@@ -1190,7 +1183,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             // Tab 0 = Azeroth world sheet; 1.. = continents.
             let tab = (v - phit::MAP_CONT_BASE.0) as usize;
             state.map_menu = None;
-            state.list_offset = 0;
+            state.set_list_offset("map_zone", 0);
             if tab == 0 {
                 state.map_world = true;
                 state.map_zone = None;
@@ -1202,7 +1195,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
             Action::None
         }
         HitId(v) if (phit::MAP_ZONE_BASE.0..phit::MAP_ZONE_BASE.0 + 32).contains(&v) => {
-            let i = (v - phit::MAP_ZONE_BASE.0) as usize + state.list_offset;
+            let i = (v - phit::MAP_ZONE_BASE.0) as usize + state.list_offset("map_zone");
             state.map_world = false;
             state.map_zone = Some(i);
             state.map_menu = None;
@@ -1255,7 +1248,7 @@ pub fn click_snap(state: &mut UiState, id: HitId, snap: &Snapshot) -> Action {
         HitId(v) if top_ach_cat_hit(v).is_some() => {
             if let Some(cat) = top_ach_cat_hit(v) {
                 state.ach_cat = cat;
-                state.list_offset = 0;
+                state.set_list_offset("achievements", 0);
                 Action::AchCat(cat)
             } else {
                 Action::None
@@ -1319,7 +1312,7 @@ fn spell_tab_offset(state: &UiState, snap: &Snapshot) -> usize {
 }
 
 /// Clamped page offset for the active spellbook tab — paint, hover tip, and cast
-/// must all use this. Raw [`UiState::list_offset`] can overshoot after › clicks
+/// must all use this. The spellbook's own page offset can overshoot after › clicks
 /// (page step used to exceed the visible window), which made row N's tip/cast
 /// resolve to a later tab's spell while the list still showed the clamped page.
 pub fn spellbook_list_offset(state: &UiState, snap: &Snapshot) -> usize {
@@ -1330,7 +1323,7 @@ pub fn spellbook_list_offset(state: &UiState, snap: &Snapshot) -> usize {
         .map(|t| t.count)
         .unwrap_or(snap.spells.len());
     state
-        .list_offset
+        .list_offset("spellbook")
         .min(page_max_offset(slice_len, SPELLBOOK_VISIBLE))
 }
 
@@ -1338,11 +1331,11 @@ pub fn spellbook_list_offset(state: &UiState, snap: &Snapshot) -> usize {
 pub const NPC_ITEM_LIST_VISIBLE: usize = 12;
 
 /// Clamped page offset for merchant / loot / trainer — paint, hover tip, and buy/take/train
-/// must all use this. `list_offset` is shared with spellbook / items / …, so a leftover page
-/// from another window would otherwise miss the tip (and click the wrong row).
-pub fn npc_item_list_offset(state: &UiState, total: usize) -> usize {
+/// must all use this. `key` selects the panel's own page offset (loot / merchant / trainer
+/// each page independently now that panels stack).
+pub fn npc_item_list_offset(state: &UiState, key: &str, total: usize) -> usize {
     state
-        .list_offset
+        .list_offset(key)
         .min(page_max_offset(total, NPC_ITEM_LIST_VISIBLE))
 }
 
@@ -1384,7 +1377,7 @@ pub fn trainer_view_indices(
 pub fn trainer_list_offset(state: &UiState, snap: &Snapshot) -> usize {
     let total = trainer_view_indices(&snap.trainer, state.trainer_only_learnable).len();
     state
-        .list_offset
+        .list_offset("trainer")
         .min(page_max_offset(total, NPC_ITEM_LIST_VISIBLE))
 }
 
@@ -1973,23 +1966,22 @@ pub const KEYBIND_VISIBLE: usize = 12;
 /// Clamped page offset for the keybind list — paint, arm, and clear must agree.
 pub fn keybind_list_offset(state: &UiState, snap: &Snapshot) -> usize {
     state
-        .list_offset
+        .list_offset("keybind")
         .min(page_max_offset(snap.keybinds.len(), KEYBIND_VISIBLE))
 }
 
 /// Clamped page offset for the item-search list.
 pub fn items_list_offset(state: &UiState) -> usize {
-    state.list_offset.min(page_max_offset(
-        state.item_hits.len(),
-        crate::features::ITEMS_VISIBLE,
-    ))
+    state
+        .list_offset("items")
+        .min(page_max_offset(state.item_hits.len(), crate::features::ITEMS_VISIBLE))
 }
 
 /// Clamped page offset for the teleport-search list.
 pub fn tele_list_offset(state: &UiState) -> usize {
     const VIS: usize = 14;
     state
-        .list_offset
+        .list_offset("teleport")
         .min(page_max_offset(state.tele_hits.len(), VIS))
 }
 
@@ -2170,8 +2162,8 @@ fn unit_menu_click(state: &mut UiState, id: HitId) -> Option<Action> {
     match id {
         id::UNIT_MENU_INSPECT => {
             state.unit_menu = None;
+            // Panels stack: inspecting a unit no longer closes the other panels.
             let on = !state.inspect_open;
-            state.close_all_panels();
             state.inspect_open = on;
             Some(Action::OpenInspect)
         }
@@ -2218,7 +2210,7 @@ fn focus_map_on_player(state: &mut UiState, snap: &Snapshot) {
             state.map_continent = ci;
             state.map_zone = snap.map_player_zone;
             if let Some(i) = snap.map_player_zone {
-                state.list_offset = i.saturating_sub(4);
+                state.set_list_offset("map_zone", i.saturating_sub(4));
             }
         }
         None => {
@@ -2250,7 +2242,7 @@ fn map_canvas_left(state: &mut UiState, snap: &Snapshot) -> Action {
             if let Some(i) = crate::panels::zone_index_at_uv(snap, u, v) {
                 state.map_zone = Some(i);
                 state.map_menu = None;
-                state.list_offset = i.saturating_sub(4);
+                state.set_list_offset("map_zone", i.saturating_sub(4));
                 return Action::MapZone(i);
             }
         }
@@ -2291,7 +2283,7 @@ fn open_map_menu(state: &mut UiState, uv: Option<(f32, f32)>) {
 
 /// Right-click a merchant list row → buy (`BuyMerchantItem`, classic).
 pub fn merchant_right_click(state: &UiState, visible: u32, snap: &Snapshot) -> Action {
-    Action::Merchant(visible + npc_item_list_offset(state, snap.merchant.len()) as u32)
+    Action::Merchant(visible + npc_item_list_offset(state, "merchant", snap.merchant.len()) as u32)
 }
 
 /// Right-click a unit frame (or dismiss / strip cmds). `Some` → consume the world click.
@@ -2422,7 +2414,7 @@ pub(crate) fn ach_row_id_at(state: &UiState, snap: &Snapshot, vis: usize) -> Opt
         .iter()
         .filter(|a| ach_matches_cat_input(a.category, state.ach_cat))
         .collect();
-    let off = state.list_offset.min(page_max_offset(
+    let off = state.list_offset("achievements").min(page_max_offset(
         rows.len(),
         crate::features::ACH_LIST_VISIBLE,
     ));
@@ -2569,11 +2561,11 @@ fn after_field_edit(state: &mut UiState, field: TextField) {
     state.text_all_selected = false;
     match field {
         TextField::ItemSearch => {
-            state.list_offset = 0;
+            state.set_list_offset("items", 0);
             invalidate_item_hits(state);
         }
         TextField::TeleSearch => {
-            state.list_offset = 0;
+            state.set_list_offset("teleport", 0);
             invalidate_tele_hits(state);
         }
         _ => {}
@@ -2850,7 +2842,7 @@ fn select_item_filter_option(state: &mut UiState, index: usize) -> Action {
         ItemFilterMenu::Slot => state.item_filter.slot = option.id,
     }
     state.item_filter_menu = None;
-    state.list_offset = 0;
+    state.set_list_offset("items", 0);
     invalidate_item_hits(state);
     Action::None
 }
@@ -3006,35 +2998,21 @@ fn cycle_atlas_map(state: &mut UiState, dir: i32) {
     state.atlas_line = None;
 }
 
-/// Which shared-`list_offset` panel owns the painted LIST_PREV/NEXT pair.
-fn list_pager_key(state: &UiState) -> &'static str {
-    if state.dungeon_open {
-        "dungeon"
-    } else if state.teleport_open {
-        "teleport"
-    } else if state.companions_open {
-        "companions"
-    } else if state.items_open {
-        "items"
-    } else if state.gossip_open {
-        "gossip"
-    } else if state.spellbook_open {
-        "spellbook"
-    } else if state.achievements_open {
-        "achievements"
-    } else if state.loot_open {
-        "loot"
-    } else if state.merchant_open {
-        "merchant"
-    } else if state.trainer_open {
-        "trainer"
-    } else if state.keybind_open {
-        "keybind"
-    } else if state.reputation_open {
-        "reputation"
-    } else {
-        "spellbook"
+/// Which paged panel owns the painted LIST_PREV/NEXT pair. Panels stack, so route
+/// `‹ ›` to the topmost paged panel (last opened / raised) — the one the user is
+/// looking at. `craft` has its own CRAFT_PREV/NEXT pager and `skills` has none, so
+/// both are skipped.
+fn list_pager_key(state: &UiState) -> String {
+    for k in state.panel_stack.iter().rev() {
+        let k = k.as_str();
+        if k == "craft" || k == "skills" {
+            continue;
+        }
+        if is_paged_panel(k) {
+            return k.to_string();
+        }
     }
+    "spellbook".to_string()
 }
 
 /// Keyboard shortcuts while in-world.
@@ -3577,18 +3555,18 @@ mod action_drag_tests {
     #[test]
     fn npc_last_page_offset_is_page_aligned() {
         let mut state = UiState::default();
-        state.list_offset = NPC_ITEM_LIST_VISIBLE; // › from a full first page
-                                                   // 15 merchant rows → last page is indices 12..14, not a slide to 3..14.
-        assert_eq!(npc_item_list_offset(&state, 15), 12);
+        state.set_list_offset("merchant", NPC_ITEM_LIST_VISIBLE); // › from a full first page
+                                                                  // 15 merchant rows → last page is indices 12..14, not a slide to 3..14.
+        assert_eq!(npc_item_list_offset(&state, "merchant", 15), 12);
         assert_eq!(
-            npc_item_list_offset(&state, 15) + 0,
+            npc_item_list_offset(&state, "merchant", 15) + 0,
             12,
             "hover slot 0 on last page is the first leftover row"
         );
         // Stale overshoot from another panel still clamps to the last page start.
-        state.list_offset = 99;
-        assert_eq!(npc_item_list_offset(&state, 15), 12);
-        assert_eq!(npc_item_list_offset(&state, 1), 0);
+        state.set_list_offset("merchant", 99);
+        assert_eq!(npc_item_list_offset(&state, "merchant", 15), 12);
+        assert_eq!(npc_item_list_offset(&state, "merchant", 1), 0);
     }
 
     #[test]
@@ -3639,7 +3617,7 @@ mod action_drag_tests {
         ];
         let mut state = UiState::default();
         state.spellbook_open = true;
-        state.list_offset = 12; // overshot like the old page_step=12 on a 6-row tab
+        state.set_list_offset("spellbook", 12); // overshot like the old page_step=12 on a 6-row tab
         assert_eq!(spellbook_list_offset(&state, &snap), 0);
         let action = spellbook_click(&state, 2, true, &snap);
         assert_eq!(
@@ -3660,20 +3638,24 @@ mod action_drag_tests {
         let mut state = UiState::default();
         state.spellbook_open = true;
         state.craft_open = true;
-        state.list_offset = 0;
+        state.set_list_offset("spellbook", 0);
         state.craft_offset = 0;
         assert_eq!(
             click_snap(&mut state, id::CRAFT_NEXT, &snap),
             Action::ListNext
         );
         assert_eq!(state.craft_offset, 12);
-        assert_eq!(state.list_offset, 0, "spellbook list_offset must stay put");
+        assert_eq!(
+            state.list_offset("spellbook"),
+            0,
+            "spellbook list_offset must stay put"
+        );
         assert_eq!(
             click_snap(&mut state, id::CRAFT_PREV, &snap),
             Action::ListPrev
         );
         assert_eq!(state.craft_offset, 0);
-        assert_eq!(state.list_offset, 0);
+        assert_eq!(state.list_offset("spellbook"), 0);
     }
 
     #[test]
@@ -3682,7 +3664,7 @@ mod action_drag_tests {
         let mut state = UiState::default();
         state.spellbook_open = true;
         state.craft_open = true;
-        state.list_offset = 0;
+        state.set_list_offset("spellbook", 0);
         state.craft_offset = 0;
         // Seats come from paint; synthesize two overlapping-safe rects for the wheel router.
         state.panel_seats = vec![
@@ -3695,18 +3677,19 @@ mod action_drag_tests {
         ];
         assert!(paged_panel_takes_wheel(&state, 150.0, 200.0));
         paged_panel_wheel(&mut state, 150.0, 200.0, false);
-        assert_eq!(state.list_offset, SPELLBOOK_VISIBLE);
+        assert_eq!(state.list_offset("spellbook"), SPELLBOOK_VISIBLE);
         assert_eq!(state.craft_offset, 0);
 
         paged_panel_wheel(&mut state, 450.0, 200.0, false);
         assert_eq!(state.craft_offset, 12);
         assert_eq!(
-            state.list_offset, SPELLBOOK_VISIBLE,
+            state.list_offset("spellbook"),
+            SPELLBOOK_VISIBLE,
             "spellbook offset stays"
         );
 
         paged_panel_wheel(&mut state, 150.0, 200.0, true);
-        assert_eq!(state.list_offset, 0);
+        assert_eq!(state.list_offset("spellbook"), 0);
         assert!(!paged_panel_takes_wheel(&state, 10.0, 10.0));
     }
 
@@ -3736,7 +3719,7 @@ mod action_drag_tests {
             .collect();
         let mut state = UiState::default();
         state.keybind_open = true;
-        state.list_offset = 12;
+        state.set_list_offset("keybind", 12);
         // Visible row 0 is absolute index 12.
         assert_eq!(
             click_snap(&mut state, id::KEYBIND_ROW_BASE, &snap),
@@ -3783,14 +3766,14 @@ mod action_drag_tests {
     fn opening_keybind_resets_list_offset() {
         let snap = Snapshot::default();
         let mut state = UiState::default();
-        state.list_offset = 40;
+        state.set_list_offset("keybind", 40);
         state.keybind_listen = Some(3);
         assert_eq!(
             click_snap(&mut state, id::ESC_KEYBIND, &snap),
             Action::OpenKeybind
         );
         assert!(state.keybind_open);
-        assert_eq!(state.list_offset, 0);
+        assert_eq!(state.list_offset("keybind"), 0);
         assert!(state.keybind_listen.is_none());
     }
 
@@ -3955,13 +3938,17 @@ mod action_drag_tests {
 
         let mut state = UiState::default();
         state.trainer_open = true;
-        state.list_offset = 24;
+        state.set_list_offset("trainer", 24);
         assert_eq!(
             click_snap(&mut state, id::TRAINER_ONLY_LEARNABLE, &snap),
             Action::None
         );
         assert!(state.trainer_only_learnable);
-        assert_eq!(state.list_offset, 0, "toggling filter resets the page");
+        assert_eq!(
+            state.list_offset("trainer"),
+            0,
+            "toggling filter resets the page"
+        );
         // Visible row 0 → raw index 1 (可学); row 1 → raw index 3 (也可学).
         assert_eq!(
             click_snap(&mut state, HitId(id::TRAINER_BASE.0), &snap),
@@ -4144,7 +4131,7 @@ mod action_drag_tests {
             Some(Action::Merchant(0))
         );
         // Visible row 1 on last page (offset 12) → absolute index 13.
-        state.list_offset = 12;
+        state.set_list_offset("merchant", 12);
         assert_eq!(
             right_click_hit(&mut state, HitId(id::MERCHANT_BASE.0 + 1), &snap, None),
             Some(Action::Merchant(13))

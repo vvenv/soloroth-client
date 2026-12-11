@@ -1711,14 +1711,19 @@ fn native_paint(
         state.0.gossip_open = src.gossip.as_ref().is_some_and(|g| {
             g.npc.is_some() && !g.text_pending() && (!g.text.is_empty() || !g.options.is_empty())
         });
-        // Fresh NPC list: drop leftover › offset from spellbook / items / … so option
-        // clicks index the painted rows (not past the end).
-        if (state.0.gossip_open && !gossip_was)
-            || (state.0.merchant_open && !merchant_was)
-            || (state.0.trainer_open && !trainer_was)
-            || (state.0.loot_open && !loot_was)
-        {
-            state.0.list_offset = 0;
+        // Fresh NPC list: reset that panel's own › offset so option clicks index
+        // the painted rows (panels now page independently).
+        if state.0.gossip_open && !gossip_was {
+            state.0.set_list_offset("gossip", 0);
+        }
+        if state.0.merchant_open && !merchant_was {
+            state.0.set_list_offset("merchant", 0);
+        }
+        if state.0.trainer_open && !trainer_was {
+            state.0.set_list_offset("trainer", 0);
+        }
+        if state.0.loot_open && !loot_was {
+            state.0.set_list_offset("loot", 0);
         }
         state.0.bank_open = src.bank.as_ref().is_some_and(|b| b.is_open());
         let craft_line = src.tradeskill.as_ref().and_then(|t| t.line).or_else(|| {
@@ -2632,7 +2637,7 @@ fn enrich_hover_tooltip(
         )
     } else if (id::MERCHANT_BASE.0..id::MERCHANT_BASE.0 + 64).contains(&id.0) {
         let i = (id.0 - id::MERCHANT_BASE.0) as usize
-            + soloroth_ui::input::npc_item_list_offset(state, snap.merchant.len());
+            + soloroth_ui::input::npc_item_list_offset(state, "merchant", snap.merchant.len());
         let Some(row) = snap.merchant.get(i) else {
             return;
         };
@@ -2640,13 +2645,13 @@ fn enrich_hover_tooltip(
         (row.spell_id, row.name.clone(), 1, TipKind::Compare, 0, true)
     } else if (id::LOOT_BASE.0..id::LOOT_BASE.0 + 64).contains(&id.0) {
         let i = (id.0 - id::LOOT_BASE.0) as usize
-            + soloroth_ui::input::npc_item_list_offset(state, snap.loot.len());
+            + soloroth_ui::input::npc_item_list_offset(state, "loot", snap.loot.len());
         let Some(row) = snap.loot.get(i) else {
             return;
         };
         (row.spell_id, row.name.clone(), 1, TipKind::Compare, 0, true)
     } else if (phit::ITEM_RESULT.0..phit::ITEM_RESULT.0 + 32).contains(&id.0) {
-        let j = (id.0 - phit::ITEM_RESULT.0) as usize + state.list_offset;
+        let j = (id.0 - phit::ITEM_RESULT.0) as usize + state.list_offset("items");
         let Some(&entry) = state.item_hits.get(j) else {
             return;
         };

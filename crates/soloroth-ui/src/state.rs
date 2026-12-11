@@ -15,6 +15,27 @@ pub enum ItemFilterMenu {
     Slot,
 }
 
+/// Per-panel page offsets. Panels stack instead of being mutually exclusive, so
+/// each paged list keeps its own `‹ ›` / wheel page — opening the spellbook no
+/// longer resets the items panel's page (and vice-versa).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListOffsets {
+    pub spellbook: usize,
+    pub reputation: usize,
+    pub loot: usize,
+    pub merchant: usize,
+    pub trainer: usize,
+    pub gossip: usize,
+    pub keybind: usize,
+    pub dungeon: usize,
+    pub teleport: usize,
+    pub items: usize,
+    pub companions: usize,
+    pub achievements: usize,
+    /// World-map zone list (MAP_ZONE row hit indexing).
+    pub map_zone: usize,
+}
+
 /// Minimal drag payload for bag / spell / equip / action-bar moves (host completes wire).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragPayload {
@@ -234,8 +255,8 @@ pub struct UiState {
     pub companions_open: bool,
     pub achievements_open: bool,
     pub gm_open: bool,
-    /// Scroll offset (rows) for list panels (dungeon / teleport / companions / items).
-    pub list_offset: usize,
+    /// Per-panel page offsets for stacked list panels — see [`ListOffsets`].
+    pub list_offsets: ListOffsets,
     /// Companions: false = pets, true = mounts.
     pub companion_mounts: bool,
     /// Items panel search box contents.
@@ -490,6 +511,47 @@ impl UiState {
         }
     }
 
+    /// Page offset for the paged list `key` (spellbook / items / reputation / …).
+    /// Unknown keys read 0 (panels that never page, e.g. character / talents).
+    pub fn list_offset(&self, key: &str) -> usize {
+        match key {
+            "spellbook" => self.list_offsets.spellbook,
+            "reputation" => self.list_offsets.reputation,
+            "loot" => self.list_offsets.loot,
+            "merchant" => self.list_offsets.merchant,
+            "trainer" => self.list_offsets.trainer,
+            "gossip" => self.list_offsets.gossip,
+            "keybind" => self.list_offsets.keybind,
+            "dungeon" => self.list_offsets.dungeon,
+            "teleport" => self.list_offsets.teleport,
+            "items" => self.list_offsets.items,
+            "companions" => self.list_offsets.companions,
+            "achievements" => self.list_offsets.achievements,
+            "map_zone" => self.list_offsets.map_zone,
+            _ => 0,
+        }
+    }
+
+    /// Set the page offset for the paged list `key`.
+    pub fn set_list_offset(&mut self, key: &str, off: usize) {
+        match key {
+            "spellbook" => self.list_offsets.spellbook = off,
+            "reputation" => self.list_offsets.reputation = off,
+            "loot" => self.list_offsets.loot = off,
+            "merchant" => self.list_offsets.merchant = off,
+            "trainer" => self.list_offsets.trainer = off,
+            "gossip" => self.list_offsets.gossip = off,
+            "keybind" => self.list_offsets.keybind = off,
+            "dungeon" => self.list_offsets.dungeon = off,
+            "teleport" => self.list_offsets.teleport = off,
+            "items" => self.list_offsets.items = off,
+            "companions" => self.list_offsets.companions = off,
+            "achievements" => self.list_offsets.achievements = off,
+            "map_zone" => self.list_offsets.map_zone = off,
+            _ => {}
+        }
+    }
+
     /// Close one stacked panel by chrome key (bags / bank / …). Leaves others open.
     pub fn close_panel(&mut self, key: &str) {
         match key {
@@ -556,7 +618,7 @@ impl UiState {
             _ => {}
         }
         self.panel_stack.retain(|k| k != key);
-        self.list_offset = 0;
+        self.set_list_offset(key, 0);
     }
 
     pub fn close_all_panels(&mut self) {
@@ -593,7 +655,7 @@ impl UiState {
         self.companions_open = false;
         self.achievements_open = false;
         self.gm_open = false;
-        self.list_offset = 0;
+        self.list_offsets = ListOffsets::default();
         self.keybind_listen = None;
         self.item_search_focus = false;
         self.item_filter_menu = None;
@@ -659,7 +721,7 @@ impl Default for UiState {
             companions_open: false,
             achievements_open: false,
             gm_open: false,
-            list_offset: 0,
+            list_offsets: ListOffsets::default(),
             companion_mounts: false,
             item_query: String::new(),
             item_search_focus: false,

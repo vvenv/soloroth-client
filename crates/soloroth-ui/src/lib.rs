@@ -201,12 +201,12 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
     }
     if (id::MERCHANT_BASE.0..id::MERCHANT_BASE.0 + 64).contains(&id.0) {
         let i = (id.0 - id::MERCHANT_BASE.0) as usize;
-        let idx = i + crate::input::npc_item_list_offset(state, snap.merchant.len());
+        let idx = i + crate::input::npc_item_list_offset(state, "merchant", snap.merchant.len());
         return snap.merchant.get(idx).and_then(item_row_tip);
     }
     if (id::LOOT_BASE.0..id::LOOT_BASE.0 + 64).contains(&id.0) {
         let i = (id.0 - id::LOOT_BASE.0) as usize;
-        let idx = i + crate::input::npc_item_list_offset(state, snap.loot.len());
+        let idx = i + crate::input::npc_item_list_offset(state, "loot", snap.loot.len());
         return snap.loot.get(idx).and_then(item_row_tip);
     }
     if (phit::ITEM_RESULT.0..phit::ITEM_RESULT.0 + 32).contains(&id.0) {
@@ -257,7 +257,7 @@ fn hover_tooltip(state: &UiState, snap: &Snapshot) -> Option<String> {
     }
     if (id::REP_ROW_BASE.0..id::REP_ROW_BASE.0 + id::REP_ROW_COUNT).contains(&id.0) {
         let j = (id.0 - id::REP_ROW_BASE.0) as usize;
-        let abs = j + state.list_offset;
+        let abs = j + state.list_offset("reputation");
         return snap.reputations.get(abs).and_then(reputation_row_tip);
     }
     if (id::CHAR_STAT_BASE.0..id::CHAR_STAT_BASE.0 + id::CHAR_STAT_COUNT).contains(&id.0) {
@@ -804,8 +804,8 @@ mod strip_tip_tests {
         }];
         let mut state = UiState::default();
         state.merchant_open = true;
-        // Leftover › from spellbook / items — paint clamps to 0; tip must too.
-        state.list_offset = 24;
+        // Overshot › on a one-row merchant list — paint clamps to 0; tip must too.
+        state.set_list_offset("merchant", 24);
         state.hover = Some(id::MERCHANT_BASE);
         assert_eq!(
             hover_tooltip(&state, &snap).as_deref(),
@@ -1164,7 +1164,8 @@ mod tests {
             Action::OpenTeleport
         );
         assert!(state.teleport_open);
-        assert!(!state.bags_open);
+        // Panels stack: opening teleport keeps the bags open.
+        assert!(state.bags_open);
 
         assert_eq!(
             click_snap(&mut state, id::CMD_ITEMS, &snap),
@@ -1192,7 +1193,8 @@ mod tests {
             Action::ToggleCharacter
         );
         assert!(state.character_open);
-        assert!(!state.dungeon_open);
+        // Panels stack: opening the character sheet keeps the dungeon panel open.
+        assert!(state.dungeon_open);
 
         assert_eq!(
             click_snap(&mut state, id::TOGGLE_SPELLBOOK, &snap),

@@ -1699,10 +1699,10 @@ fn paint_reputation(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let rows = &snap.reputations;
     let total = rows.len();
     let off = state
-        .list_offset
+        .list_offset("reputation")
         .min(crate::input::page_max_offset(total, vis));
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("reputation") != off {
+        state.set_list_offset("reputation", off);
     }
     let h = crate::chrome::TITLE_H
         + crate::chrome::BAND_GAP
@@ -3171,8 +3171,8 @@ fn paint_spellbook(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     };
     // Heal overshot pager state so hover/cast stay aligned with the painted cells.
     let off = spellbook_list_offset(state, snap);
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("spellbook") != off {
+        state.set_list_offset("spellbook", off);
     }
 
     // Tabs + pager share one tool row; pager is content-right-aligned.
@@ -3275,8 +3275,8 @@ fn paint_keybinds(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     let vis = crate::input::KEYBIND_VISIBLE;
     let rows = &snap.keybinds;
     let off = crate::input::keybind_list_offset(state, snap);
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("keybind") != off {
+        state.set_list_offset("keybind", off);
     }
     let h = 48.0 + vis as f32 * ROW_H + 12.0;
     let r = panel_shell_size(
@@ -3376,9 +3376,9 @@ fn item_list(
     const NAME_SIZE: f32 = 12.0;
     let total = view.map(|v| v.len()).unwrap_or(rows.len());
     // Same clamp as hover tip / click — shared list_offset can overshoot from another window.
-    let off = crate::input::npc_item_list_offset(state, total);
-    if state.list_offset != off {
-        state.list_offset = off;
+    let off = crate::input::npc_item_list_offset(state, key, total);
+    if state.list_offset(key) != off {
+        state.set_list_offset(key, off);
     }
     let rows_n = VIS.div_ceil(COLS);
     // Title + body faces + bottom. Header→body and body→bottom both use PAD.
@@ -3569,10 +3569,10 @@ fn gossip(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
     // Keep list_offset aligned with the painted page (leftover › from another panel
     // used to make every option click look up past the end and do nothing).
     let off = state
-        .list_offset
+        .list_offset("gossip")
         .min(crate::input::page_max_offset(total, VIS));
-    if state.list_offset != off {
-        state.list_offset = off;
+    if state.list_offset("gossip") != off {
+        state.set_list_offset("gossip", off);
     }
     let n = total.saturating_sub(off).min(VIS);
 
