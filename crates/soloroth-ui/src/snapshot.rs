@@ -307,7 +307,7 @@ pub struct OptionsSnap {
     pub sound_volume: f32,
     /// Action-bar / buff·debuff hover shows expanded spell (or item) description.
     pub spell_tips: bool,
-    /// Hostile target's health bar above its head when in range (default on).
+    /// Neutral or hostile target's health bar above its head when in range (default on).
     pub target_overhead_hp: bool,
     /// Item / money icons arc into the bag button (default on).
     pub loot_fx: bool,
@@ -328,7 +328,7 @@ pub struct LootFxSnap {
     pub t: f32,
 }
 
-/// Projected overhead health for a hostile target (host fills when in range).
+/// Projected overhead health for a neutral or hostile target (host fills when in range).
 #[derive(Clone, Debug, Default)]
 pub struct TargetOverheadSnap {
     /// Screen centre-x of the bar (logical px, y-down).
@@ -337,8 +337,7 @@ pub struct TargetOverheadSnap {
     pub y: f32,
     pub health: f32,
     pub health_max: f32,
-    /// Unit's reaction toward the player (`Reaction` scale). Host only fills when
-    /// Hostile (≤1); kept for the red nameplate tint.
+    /// Unit's reaction toward the player (`Reaction` scale); kept for the matching nameplate tint.
     pub reaction: u8,
 }
 
@@ -812,7 +811,7 @@ pub struct Snapshot {
     /// Standing spell wants an item (Disenchant, enchant scroll, poison, …):
     /// bag left-click binds instead of picking up.
     pub wants_item_target: bool,
-    /// Hostile target overhead HP when option on and unit within range / on screen.
+    /// Neutral or hostile target overhead HP when option on and unit within range / on screen.
     pub target_overhead: Option<TargetOverheadSnap>,
     /// Active fly-to-bag loot icons.
     pub loot_fx: Vec<LootFxSnap>,

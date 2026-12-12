@@ -1968,7 +1968,7 @@ fn enrich_minimap_blip_tooltip(
 
 /// Fill `snap.tooltip` from the world mouseover when no UI hit owns the pointer.
 /// Stock GameTooltip is absent under native UI; this is the plate the player sees.
-/// Project a hostile target's HP onto the screen when the option is on and in range.
+/// Project a neutral or hostile target's HP onto the screen when the option is on and in range.
 fn fill_target_overhead(snap: &mut soloroth_ui::snapshot::Snapshot, view: &TargetOverheadView) {
     snap.target_overhead = None;
     if !snap.options.target_overhead_hp || !snap.target.exists || snap.target.health_max <= 0.0 {
@@ -2014,8 +2014,8 @@ fn fill_target_overhead(snap: &mut soloroth_ui::snapshot::Snapshot, view: &Targe
     else {
         return;
     };
-    // Same palette as V-key nameplates (`0x7cbaa0`). Only Hostile (≤1): neutrals / friendlies
-    // keep a clean name; a neutral that turns Hostile in combat picks the bar up then.
+    // Same palette as V-key nameplates (`0x7cbaa0`). Neutral monsters use the same bar colour as
+    // their nameplate; friendly units stay clear.
     let reaction = {
         let rel = view.relations.get();
         match (sel.guid, view.relations.me()) {
@@ -2027,7 +2027,7 @@ fn fill_target_overhead(snap: &mut soloroth_ui::snapshot::Snapshot, view: &Targe
             _ => benilla_formats::Reaction::Neutral as u8,
         }
     };
-    if reaction > benilla_formats::Reaction::Hostile as u8 {
+    if reaction > benilla_formats::Reaction::Neutral as u8 {
         return;
     }
     snap.target_overhead = Some(soloroth_ui::snapshot::TargetOverheadSnap {

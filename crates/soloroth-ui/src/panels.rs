@@ -2918,7 +2918,7 @@ fn paint_options(frame: &mut Frame, state: &mut UiState, snap: &Snapshot) {
         state,
         Rect::new(cx, y, cw, ROW_H),
         id::OPT_TARGET_OVERHEAD,
-        "目标头顶血量",
+        "目标血量",
         "敌对目标在附近时在其头顶显示生命值",
         o.target_overhead_hp,
     );
@@ -2977,12 +2977,6 @@ fn options_section(frame: &mut Frame, state: &UiState, x: f32, y: f32, w: f32, t
         12.0,
         tokens::TITLE,
         Align::Left,
-    );
-    // Rule sits under the glyph baseline so the title reads as a band header.
-    frame.fill(
-        Rect::new(x, y + 16.0, w, 1.0),
-        z + 4,
-        [tokens::TITLE[0], tokens::TITLE[1], tokens::TITLE[2], 0.35],
     );
 }
 
